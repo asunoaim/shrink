@@ -4,7 +4,7 @@ Open [the HTML mockups](index.html) in a desktop browser. Choose View Roll or Vi
 
 ## Cut
 
-Cut gives the timeline the full window width. Use it when you want to find a moment, set a size and paste the result into chat. It keeps the export controls on one line. Copy for Discord uses only the selected highlight. The 10 MB target is a preset you can change.
+Cut gives the timeline the full window width. Use it when you want to find a moment, set a size and paste the result into chat. It keeps the export controls on one line. Copy for Discord uses only the selected highlight. The Output menu starts at 10 MB. Choose another target or Original quality there. The mint outline marks the clip that Copy for Discord will use.
 
 ## Roll
 
@@ -12,15 +12,15 @@ Roll lists each highlight beside the recording. You can compare durations before
 
 ## Mark and type
 
-The [scalable mark](shrink.svg) redraws the [generated sketch](shrink.png) with straight cuts and square film perforations. Use the scalable mark in the title bar. Keep the two diagonal gaps open. The wordmark uses heavy italic Arial. Controls use Segoe UI. Time values use fixed-width numbers so playback never shifts the controls.
+The [scalable mark](shrink.svg) redraws the [original orange sketch](shrink.png) with straight cuts and square film perforations. Use the scalable mark in the title bar. Keep the two diagonal gaps open. The wordmark uses Segoe UI Bold. Controls use Segoe UI. Time values use fixed-width numbers so playback never shifts the controls.
 
 | Use | Cut | Roll |
 | --- | --- | --- |
-| Window | #18191B | #F4F2EB |
-| Text | #F7F6F3 | #1B2227 |
-| Mark | #FF673C | #FF673C |
-| Selection | #FF7046 | #B3320B |
-| Export | #FF673C | #1B2227 |
+| Window | #111417 | #F6F8F9 |
+| Text | #F1F5F7 | #122B30 |
+| Mark | #82E6CF | #3C6A5F |
+| Timeline selection | #82E6CF | #82E6CF |
+| Export | #82E6CF | #122B30 |
 
 ## Try a cut
 

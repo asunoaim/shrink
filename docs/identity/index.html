@@ -15,24 +15,24 @@
       font:
         14px "Segoe UI",
         sans-serif;
-      --bg: #18191b;
-      --ink: #f7f6f3;
-      --muted: #acafb6;
-      --line: #393b3e;
-      --well: #292b2e;
-      --accent: #ff673c;
-      --active: #ff7046;
-      --paper: #0e0f10;
+      --bg: #111417;
+      --ink: #f1f5f7;
+      --muted: #9daab3;
+      --line: #292f34;
+      --well: #242b30;
+      --accent: #82e6cf;
+      --active: #82e6cf;
+      --paper: #191f24;
       color-scheme: dark;
     }
     body.roll {
-      --bg: #f4f2eb;
-      --ink: #1b2227;
-      --muted: #585e61;
-      --line: #cccac0;
-      --well: #e4e2d9;
-      --active: #b3320b;
-      --paper: #eae8df;
+      --bg: #f6f8f9;
+      --ink: #122b30;
+      --muted: #526570;
+      --line: #d7e0e3;
+      --well: #e3eeef;
+      --active: #006955;
+      --paper: #edf2f4;
       color-scheme: light;
     }
     header,
@@ -50,26 +50,27 @@
     footer,
     .tools,
     .timeline {
-      padding-inline: 22px;
+      padding-inline: 28px;
     }
     header {
-      height: 56px;
+      height: 60px;
+      display: grid;
+      grid-template-columns: 1fr auto 1fr;
       border-bottom: 1px solid var(--line);
       gap: 16px;
     }
     strong {
-      font: italic 1000 23px Arial;
+      font: 700 22px "Segoe UI";
       letter-spacing: -0.04em;
       display: flex;
       align-items: center;
       gap: 7px;
     }
     strong img {
-      width: 29px;
+      width: 24px;
     }
     .file {
-      border-left: 1px solid var(--line);
-      padding-left: 18px;
+      font-size: 14px;
       font-weight: 600;
     }
     small,
@@ -94,7 +95,7 @@
       color: inherit;
       border: 1px solid transparent;
       background: none;
-      border-radius: 5px;
+      border-radius: 8px;
       height: 34px;
       padding: 0 10px;
       text-decoration: none;
@@ -111,7 +112,6 @@
     select:focus-visible {
       outline: 2px solid var(--active);
     }
-    a,
     select,
     .border {
       border-color: var(--line);
@@ -132,27 +132,27 @@
     }
     main {
       display: grid;
-      grid-template-rows: minmax(0, 1fr) 54px 120px 78px;
-      height: calc(100dvh - 56px);
-      min-height: 544px;
+      grid-template-rows: minmax(0, 1fr) 64px 108px 80px;
+      height: calc(100dvh - 60px);
+      min-height: 540px;
     }
     .stage {
       display: grid;
       place-items: center;
       min-height: 0;
-      background: #090a0b;
+      background: var(--bg);
+      container-type: size;
     }
     .stage img {
-      width: 100%;
-      height: 100%;
-      min-height: 0;
+      width: min(100cqw, 177.68cqh);
+      max-height: 100%;
+      aspect-ratio: 16/9;
       object-fit: contain;
-      overflow: hidden;
+      border-radius: 9px;
     }
     .tools {
       display: grid;
       grid-template-columns: 1fr auto 1fr;
-      border-top: 1px solid var(--line);
     }
     .tools .row:last-child {
       justify-self: end;
@@ -164,13 +164,13 @@
       gap: 4px;
     }
     time {
-      font-size: 15px;
+      font-size: 14px;
     }
     kbd {
       padding: 2px 6px;
       border-radius: 3px;
       background: var(--well);
-      border: 1px solid var(--line);
+      color: var(--muted);
     }
     .play svg {
       fill: currentColor;
@@ -194,7 +194,7 @@
     }
     .scale {
       position: relative;
-      height: 30px;
+      height: 27px;
       display: flex;
       justify-content: space-between;
       color: var(--muted);
@@ -203,15 +203,9 @@
         "Cascadia Mono",
         "Courier New",
         monospace;
-      background: repeating-linear-gradient(
-          to right,
-          var(--muted) 0 1px,
-          transparent 1px 2%
-        )
-        bottom/100% 5px no-repeat;
     }
     .track {
-      height: 70px;
+      height: 60px;
       position: relative;
       background: var(--paper);
       border-radius: 4px;
@@ -223,35 +217,46 @@
     }
     .region {
       position: absolute;
-      top: 0;
+      inset-block: 0;
       height: 100%;
-      border: 1px solid var(--active);
-      background: color-mix(in srgb, var(--accent) 15%, transparent);
-      border-radius: 4px;
-      color: var(--ink);
-      padding: 4px;
+      padding: 0;
+      background: #94a9bb1a;
+      border: 1px solid #79909e;
+      border-radius: 6px;
+      justify-content: flex-start;
       align-items: start;
-      justify-content: start;
     }
-    .region:hover,
-    .region[aria-pressed="true"] {
-      background: color-mix(in srgb, var(--accent) 38%, transparent);
-      border: 2px solid var(--active);
-      padding: 3px;
-    }
-    .region[aria-pressed="true"] {
-      border-inline-width: 6px;
+    .region:hover {
+      background: #94a9bb40;
     }
     .region span {
-      font:
-        bold 12px Consolas,
-        "Cascadia Mono",
-        "Courier New",
-        monospace;
-      padding: 1px 4px;
-      background: var(--accent);
-      color: #171717;
+      font: 600 12px "Segoe UI";
+      margin: 0 6px;
+      color: #c2d0d9;
+    }
+    .region[aria-pressed="true"] {
+      border: 2px solid var(--accent);
+      border-inline-width: 7px;
+      background: #58d4b52b;
+    }
+    .region[aria-pressed="true"] span {
+      color: var(--accent);
+    }
+    .region[aria-pressed="true"]:before,
+    .region[aria-pressed="true"]:after {
+      content: "";
+      position: absolute;
+      top: calc(50% - 6px);
+      width: 2px;
+      height: 12px;
       border-radius: 2px;
+      background: #14332b;
+    }
+    .region:before {
+      left: -4.5px;
+    }
+    .region:after {
+      right: -4.5px;
     }
     #head {
       position: absolute;
@@ -273,19 +278,6 @@
       border-top: 1px solid var(--line);
       gap: 18px;
     }
-    .mode {
-      display: flex;
-      background: var(--paper);
-      padding: 3px;
-      border-radius: 6px;
-    }
-    .mode button {
-      color: var(--muted);
-    }
-    .mode [aria-pressed="true"] {
-      background: var(--well);
-      color: var(--ink);
-    }
     select {
       background: var(--bg);
     }
@@ -297,13 +289,13 @@
     .export {
       margin-left: auto;
       background: var(--accent);
-      color: #141414;
-      font-weight: 700;
+      color: #102622;
+      font-weight: 600;
       height: 42px;
       padding-inline: 20px;
     }
     .export:hover {
-      background: #ff885d;
+      background: #a0f1df;
     }
     aside {
       display: none;
@@ -341,15 +333,6 @@
       margin: 0;
       background: var(--ink);
       color: var(--bg);
-    }
-    .roll .mode button {
-      flex: 1;
-      padding: 0 3px;
-      white-space: nowrap;
-      font-size: 13px;
-    }
-    .roll .mode [aria-pressed="true"] {
-      background: white;
     }
     .roll .tools {
       display: flex;
@@ -397,15 +380,12 @@
     .roll .track {
       background: #292c30;
     }
-    .roll .region {
-      color: white;
-      border-color: var(--accent);
-    }
+
     .roll #head {
       background: white;
     }
     .roll #head:before {
-      border-top-color: #b3320b;
+      border-top-color: #006955;
     }
     .roll .timeline {
       border-top: 1px solid var(--line);
@@ -476,9 +456,7 @@
       font-family: "Segoe UI", sans-serif;
       font-variant-numeric: tabular-nums;
     }
-    #limit {
-      gap: 6px;
-    }
+
     .roll .clip {
       justify-content: flex-start;
       gap: 22px;
@@ -488,7 +466,7 @@
       display: none;
     }
     body:not(.roll) #upload,
-    body:not(.roll) #limit span,
+    body:not(.roll) .each,
     body:not(.roll) #batch {
       display: none;
     }
@@ -515,12 +493,147 @@
         display: none;
       }
     }
+
+    .filename,
+    nav {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+    nav {
+      justify-self: end;
+      gap: 6px;
+    }
+    nav button {
+      color: var(--muted);
+      padding: 0 7px;
+    }
+    nav svg {
+      width: 20px;
+      height: 20px;
+    }
+    nav a {
+      font-weight: 500;
+      color: var(--ink);
+      background: var(--well);
+      height: 30px;
+    }
+    #limit {
+      gap: 10px;
+      color: var(--muted);
+    }
+    select {
+      color: var(--ink);
+      height: 38px;
+      min-width: 106px;
+      field-sizing: content;
+    }
+    .sound {
+      cursor: pointer;
+      gap: 8px;
+    }
+    .sound input {
+      appearance: none;
+      cursor: pointer;
+      margin: 0;
+      width: 30px;
+      height: 18px;
+      border-radius: 12px;
+      background: #70818b;
+      display: grid;
+      align-items: center;
+      padding: 3px;
+    }
+    .sound input:before {
+      content: "";
+      width: 12px;
+      height: 12px;
+      background: white;
+      border-radius: 50%;
+    }
+    .sound input:checked {
+      background: var(--active);
+    }
+    .sound input:checked:before {
+      justify-self: end;
+      background: var(--bg);
+    }
+    .roll strong img {
+      filter: brightness(0.46);
+    }
+    body:not(.roll) header {
+      border-bottom: 0;
+    }
+    #limit:has(option:last-child:checked) .each {
+      display: none;
+    }
+    .roll .target {
+      display: none;
+    }
+    .roll select {
+      min-width: 0;
+    }
+    .roll .stage {
+      padding: 14px 14px 0;
+    }
+    #single {
+      font-weight: 600;
+    }
+    #single small {
+      font-weight: 400;
+      font-size: 12px;
+    }
+    .tools .row:nth-child(2) {
+      gap: 12px;
+    }
+    .tools .play {
+      background: var(--ink);
+      color: var(--bg);
+      height: 36px;
+      width: 36px;
+      border-radius: 50%;
+    }
+    .play svg {
+      width: 19px;
+      height: 19px;
+    }
+    .tools .play:hover {
+      background: var(--muted);
+    }
+    .tools .row:last-child button {
+      gap: 7px;
+      font-size: 13px;
+      font-weight: 500;
+    }
+    @media (max-width: 1000px) {
+      .filename small {
+        display: none;
+      }
+      .tools .row:nth-child(2) {
+        gap: 4px;
+      }
+    }
   </style>
   <header>
-    <strong><img src="shrink.svg" alt="" />shrink</strong
-    ><span class="file">Alpine Rally.mp4</span
-    ><small>1440p · 60 fps · 284 MB</small><a id="swap"></a
-    ><button id="help" class="border">Shortcuts</button>
+    <strong><img src="shrink.svg" alt="" />shrink</strong>
+    <div class="filename">
+      <span class="file">Alpine Rally.mp4</span
+      ><small>1440p · 60 fps · 284 MB</small>
+    </div>
+    <nav>
+      <button
+        id="help"
+        title="Keyboard shortcuts"
+        aria-label="Keyboard shortcuts"
+      >
+        <svg viewBox="0 0 24 24">
+          <rect x="2" y="5" width="20" height="14" rx="3" />
+          <path
+            d="M6 9h.1m3.9 0h.1m3.9 0h.1m3.9 0h.1M6 12h.1m3.9 0h.1m3.9 0h.1m3.9 0h.1M9 15h6"
+          />
+        </svg></button
+      ><a id="swap"></a>
+    </nav>
   </header>
   <main>
     <section class="stage">
@@ -566,19 +679,19 @@
         <div id="list"></div>
       </aside>
       <footer>
-        <div class="mode">
-          <button id="size">Shrink to size</button
-          ><button id="original">Original quality</button>
-        </div>
         <label id="limit"
-          ><select aria-label="Size per clip">
+          ><span class="target">Output</span>
+          <select aria-label="Output quality or size per clip">
             <option>10 MB</option>
             <option>25 MB</option>
             <option>50 MB</option>
-            <option>100 MB</option></select
-          ><span>per clip</span></label
+            <option>100 MB</option>
+            <option>Original quality</option></select
+          ><span class="each">per clip</span></label
         >
-        <label><input type="checkbox" checked />Include audio</label>
+        <label class="sound"
+          ><input type="checkbox" checked />Include audio</label
+        >
         <div id="single"></div>
         <button class="export">
           <span id="batch">Export 3 clips</span
@@ -620,24 +733,24 @@
     function clock(t) {
       return pad(Math.floor(t / 60)) + ":" + pad(Math.floor(t % 60));
     }
-    for (let t = 0; t <= 120; t += 12)
+    for (let t = 0; t <= 120; t += 20)
       $(".scale").innerHTML +=
         `<span style="left:${t / 1.2}%">${clock(t)}</span>`;
     let wave = "";
-    for (let x = 0; x < 1200; x += 3) {
+    for (let x = 0; x < 1200; x += 5) {
       const h =
         2 +
-        27 *
+        17 *
           Math.abs(
             Math.sin(x * 0.024) * Math.cos(x * 0.004) +
               0.15 * Math.sin(x * 0.6),
           ) *
           (0.4 + 0.6 * Math.sin(x * 45) ** 2);
-      wave += "M" + x + " " + (35 - h) + "v" + 2 * h;
+      wave += "M" + x + " " + (42 - h) + "v" + 2 * h;
     }
 
     $(".track svg").innerHTML =
-      '<path stroke="#92979e" stroke-width="1.7" d="' + wave + '"/>';
+      '<path stroke="#82939e" stroke-width="2.3" d="' + wave + '"/>';
     function seek(t) {
       pos = Math.round(t * 10) / 10;
       $("time").textContent = clock(pos) + "." + (Math.round(pos * 10) % 10);
@@ -736,13 +849,6 @@
     }
     $("#start").onclick = () => mark(0);
     $("#end").onclick = () => mark(1);
-    function mode(size) {
-      $("#size").setAttribute("aria-pressed", size);
-      $("#original").setAttribute("aria-pressed", !size);
-      $("#limit").hidden = !size;
-    }
-    $("#size").onclick = () => mode(true);
-    $("#original").onclick = () => mode(false);
     $("#help").onclick = () =>
       show(
         "Try the mockup",
@@ -754,7 +860,7 @@
         (location.hash === "#roll"
           ? "3 files · "
           : "Clip " + pad(selected + 1) + " · ") +
-          ($("#limit").hidden
+          ($("select").value === "Original quality"
             ? "Original quality"
             : $("select").value + (location.hash === "#roll" ? " each" : "")) +
           " · " +
@@ -785,7 +891,7 @@
         $("#" + action).click();
       }
     };
-    mode(true);
+
     seek(pos);
     draw();
   </script>
