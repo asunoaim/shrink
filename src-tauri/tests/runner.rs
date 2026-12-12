@@ -1,9 +1,9 @@
 mod common;
 
 use shrink_lib::engine::encoder::{detect, Encoder};
-use shrink_lib::engine::plan::{plan, ExportJob, ExportRequest, Mode, Section};
+use shrink_lib::engine::plan::{plan, ExportJob, ExportRequest, JobKind, Mode, Section};
 use shrink_lib::engine::probe::probe;
-use shrink_lib::engine::runner::{run_all, run_job, CancelFlag, ClipOutcome, RunEvent};
+use shrink_lib::engine::runner::{run_all, run_all_parallel, run_job, CancelFlag, ClipOutcome, RunEvent};
 use shrink_lib::engine::tools::{Tool, Tools};
 use shrink_lib::engine::EngineError;
 use std::path::Path;
@@ -190,4 +190,94 @@ fn ffmpeg_is_killed_when_its_job_object_closes() {
     drop(job); // what happens to the app's job handle when the app exits
     child.wait().unwrap(); // (killed processes report exit code 0, so only timing proves it)
     assert!(t.elapsed() < Duration::from_secs(5), "ran {:?} of a 60 s real-time job", t.elapsed());
+}
+
+#[test]
+fn hw_decode_failure_falls_back_cleanly_to_cpu_decode() {
+    let t = common::tools();
+    let dir = common::out_dir();
+    // 4:4:4 H.264 is unsupported by standard 4:2:0 NVDEC -> CUDA hw_decode must fall back to CPU decode.
+    let clip = dir.path().join("yuv444.mp4");
+    let status = t
+        .cmd(Tool::Ffmpeg)
+        .args([
+            "-hide_banner", "-v", "error", "-y",
+            "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30:duration=3",
+            "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv444p",
+        ])
+        .arg(&clip)
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    let mode = Mode::Shrink { target_bytes: 512 * KIB, format: None };
+    let mut jobs = jobs_for(&clip, dir.path(), &[(0.0, 3.0)], mode, &[], detect(&t));
+    if let JobKind::Encode { hw_decode, .. } = &mut jobs[0].kind {
+        *hw_decode = true;
+    }
+    let out = run_ok(&jobs[0]);
+    let size = std::fs::metadata(&out).unwrap().len();
+    assert!(size > 0 && size <= 512 * KIB);
+}
+
+#[test]
+fn parallel_batch_exports_all_clips_in_order() {
+    let t = common::tools();
+    let dir = common::out_dir();
+    let target = 400 * KIB;
+    let mode = Mode::Shrink { target_bytes: target, format: None };
+    let jobs = jobs_for(
+        &common::fixture_two_tracks(),
+        dir.path(),
+        &[(0.0, 3.0), (3.5, 6.5), (7.0, 10.0)],
+        mode,
+        &[0],
+        detect(&t),
+    );
+    let mut started = Vec::new();
+    let outcomes = run_all_parallel(&t, &jobs, &CancelFlag::new(), &mut |e| {
+        if let RunEvent::ClipStarted { clip_number, .. } = e {
+            started.push(clip_number);
+        }
+    });
+    assert_eq!(outcomes.len(), 3);
+    assert_eq!(started.len(), 3);
+    for (i, o) in outcomes.iter().enumerate() {
+        match o {
+            ClipOutcome::Done { output, size_bytes } => {
+                assert!(output.to_string_lossy().ends_with(&format!("clip {}.mp4", i + 1)));
+                assert!(*size_bytes > 0 && *size_bytes <= target);
+            }
+            other => panic!("clip {} failed: {other:?}", i + 1),
+        }
+    }
+}
+
+#[test]
+fn parallel_batch_cancel_stops_active_jobs_and_removes_partial_files() {
+    let t = common::tools();
+    let dir = common::out_dir();
+    let mode = Mode::Shrink { target_bytes: 2048 * KIB, format: None };
+    let jobs = jobs_for(
+        &common::fixture_two_tracks(),
+        dir.path(),
+        &[(0.0, 9.0), (0.5, 9.5), (1.0, 10.0)],
+        mode,
+        &[0],
+        detect(&t),
+    );
+    let cancel = CancelFlag::new();
+    let c = cancel.clone();
+    let outcomes = run_all_parallel(&t, &jobs, &cancel, &mut |e| {
+        if matches!(e, RunEvent::Progress { .. }) {
+            c.cancel();
+        }
+    });
+    assert_eq!(outcomes.len(), 3);
+    assert!(outcomes.iter().any(|o| matches!(o, ClipOutcome::Cancelled)), "{outcomes:?}");
+    for (job, outcome) in jobs.iter().zip(outcomes.iter()) {
+        if matches!(outcome, ClipOutcome::Cancelled) {
+            assert!(!job.output.exists(), "partial cancelled file left behind: {:?}", job.output);
+        }
+    }
 }

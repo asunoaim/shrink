@@ -18,9 +18,10 @@
   } = $props();
 
   let video: HTMLVideoElement | undefined = $state();
-
   let output: HTMLVideoElement | undefined = $state();
   let divider = $state(50);
+  let pendingSeek: number | null = null;
+
   function sync() {
     if (!comparison || !output || !video || !output.readyState) return;
     const t = video.currentTime - comparison.start;
@@ -29,6 +30,21 @@
     if (video.paused) output.pause();
     else if (output.paused && !output.ended) output.play().catch(() => {});
   }
+
+  // Smooth 60+ fps playhead readout while playing without two-way bind:currentTime fighting seeks.
+  $effect(() => {
+    if (!video || paused) return;
+    let raf = 0;
+    const tick = () => {
+      if (video && !video.seeking && pendingSeek === null) {
+        currentTime = video.currentTime;
+      }
+      if (!paused) raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  });
+
   $effect(() => {
     if (!comparison || !video) return;
     if (currentTime >= comparison.end || currentTime < comparison.start - 0.001) {
@@ -39,11 +55,46 @@
     sync();
   });
 
+  function onTimeUpdate() {
+    if (!video || video.seeking || pendingSeek !== null) return;
+    currentTime = video.currentTime;
+  }
+
+  function onSeeked() {
+    if (!video) return;
+    if (pendingSeek !== null) {
+      const next = pendingSeek;
+      pendingSeek = null;
+      if (Math.abs(video.currentTime - next) > 0.001) {
+        video.currentTime = next;
+        return;
+      }
+    }
+    currentTime = video.currentTime;
+    sync();
+  }
+
+  /** Frame-exact seek for stepping, clicks, jumps, and pointer release. */
   export function seek(t: number) {
     if (!video) return;
     const clamped = Math.min(Math.max(0, t), duration);
+    pendingSeek = null;
     video.currentTime = clamped;
     currentTime = clamped;
+  }
+
+  /** Coalesced exact seek for continuous scrubbing so high-rate pointer events never stall the decoder
+   *  or snap the playhead backward to an earlier keyframe. */
+  export function scrub(t: number) {
+    if (!video) return;
+    const clamped = Math.min(Math.max(0, t), duration);
+    currentTime = clamped;
+    if (video.seeking) {
+      pendingSeek = clamped;
+      return;
+    }
+    pendingSeek = null;
+    video.currentTime = clamped;
   }
 
   export function toggle() {
@@ -59,7 +110,25 @@
 
 <div class="stage">
   <!-- svelte-ignore a11y_media_has_caption -->
-  <video bind:this={video} {src} bind:currentTime bind:paused preload="auto" onerror={() => onerror?.()} onclick={toggle}
+  <video
+    bind:this={video}
+    {src}
+    preload="auto"
+    onloadstart={() => {
+      paused = true;
+      pendingSeek = null;
+    }}
+    onemptied={() => {
+      paused = true;
+      pendingSeek = null;
+    }}
+    onplay={() => (paused = false)}
+    onpause={() => (paused = true)}
+    onended={() => (paused = true)}
+    ontimeupdate={onTimeUpdate}
+    onseeked={onSeeked}
+    onerror={() => onerror?.()}
+    onclick={toggle}
   ></video>
   {#if comparison}
     <video

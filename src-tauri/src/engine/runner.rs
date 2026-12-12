@@ -1,7 +1,7 @@
-//! Runs planned jobs through ffmpeg: progress, cancel, cleanup, and the size promise.
+//! Runs planned jobs through ffmpeg: progress, cancel, cleanup, parallel batching, and the size promise.
 
 use super::encoder::Encoder;
-use super::plan::{ExportJob, JobKind};
+use super::plan::{is_cuda_decodable, ExportJob, JobKind};
 use super::process_job::app_job;
 use super::tools::{Tool, Tools};
 use super::{EngineError, Result};
@@ -11,7 +11,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 
 /// Re-encodes allowed per encoder when a file lands over its target.
 /// A hardware encoder that can't get under gets the same number of tries with x264.
@@ -57,11 +57,25 @@ pub fn retry_bitrate(current: u64, target: u64, actual: u64) -> u64 {
 
 /// Run one job to completion. Progress goes 0..=1 and ends at exactly 1.
 /// On cancel or failure the output file is removed.
+/// Includes a 3-tier recovery ladder: hardware decode -> CPU decode -> CPU x264.
 pub fn run_job(tools: &Tools, job: &ExportJob, cancel: &CancelFlag, on_progress: &mut dyn FnMut(f64)) -> Result<PathBuf> {
+    run_job_ex(tools, job, cancel, true, on_progress)
+}
+
+/// Internal job runner with control over whether hardware encoder failures immediately fall back
+/// to CPU x264 (`true` for solo/retry runs; `false` during parallel GPU waves so failed parallel
+/// GPU jobs get retried sequentially on the GPU first).
+pub fn run_job_ex(
+    tools: &Tools,
+    job: &ExportJob,
+    cancel: &CancelFlag,
+    allow_cpu_fallback: bool,
+    on_progress: &mut dyn FnMut(f64),
+) -> Result<PathBuf> {
     let mut job = job.clone();
     let planned_bitrate = match job.kind {
         JobKind::Encode { video_bitrate, .. } => video_bitrate,
-        JobKind::Copy => 0,
+        JobKind::Copy | JobKind::Remux { .. } => 0,
     };
     let mut attempt = 0;
     loop {
@@ -74,15 +88,50 @@ pub fn run_job(tools: &Tools, job: &ExportJob, cancel: &CancelFlag, on_progress:
         };
         // claim the name first; if something else already has it, it isn't ours to touch
         claim(&job.output)?;
-        let attempt_result = run_once(tools, &job, cancel, &mut report);
-        if let Err(e) = attempt_result {
-            let _ = std::fs::remove_file(&job.output);
-            return Err(e);
-        }
-        let JobKind::Encode { target_bytes: Some(target), video_bitrate, encoder, .. } = &mut job.kind else {
+        let attempt_result = run_once(tools, &job, cancel, &mut report).and_then(|()| {
+            let len = std::fs::metadata(&job.output).map(|m| m.len()).unwrap_or(0);
+            if len == 0 {
+                Err(EngineError::Ffmpeg {
+                    code: Some(0),
+                    log: "ffmpeg exited cleanly but wrote an empty file".into(),
+                })
+            } else {
+                Ok(len)
+            }
+        });
+        let size = match attempt_result {
+            Ok(len) => len,
+            Err(EngineError::Cancelled) => {
+                let _ = std::fs::remove_file(&job.output);
+                return Err(EngineError::Cancelled);
+            }
+            Err(EngineError::Ffmpeg { code, log }) => {
+                let _ = std::fs::remove_file(&job.output);
+                if let JobKind::Encode { hw_decode, encoder, video_bitrate, .. } = &mut job.kind {
+                    // Tier 1: GPU decode failed -> fall back to CPU decode on the same encoder
+                    if *hw_decode {
+                        *hw_decode = false;
+                        continue;
+                    }
+                    // Tier 2: Hardware encoder failed (e.g. stale cache / driver rollback / RDP) -> CPU x264
+                    if encoder.is_hardware() && allow_cpu_fallback {
+                        *encoder = Encoder::X264;
+                        *hw_decode = false;
+                        *video_bitrate = planned_bitrate;
+                        attempt = 0;
+                        continue;
+                    }
+                }
+                return Err(EngineError::Ffmpeg { code, log });
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(&job.output);
+                return Err(e);
+            }
+        };
+        let JobKind::Encode { target_bytes: Some(target), video_bitrate, encoder, hw_decode, .. } = &mut job.kind else {
             return Ok(job.output);
         };
-        let size = std::fs::metadata(&job.output)?.len();
         if size <= *target {
             return Ok(job.output);
         }
@@ -91,8 +140,10 @@ pub fn run_job(tools: &Tools, job: &ExportJob, cancel: &CancelFlag, on_progress:
             attempt += 1;
             *video_bitrate = retry_bitrate(*video_bitrate, *target, size);
         } else if encoder.is_hardware() {
-            // GPU encoders have a floor on some content; x264 honours low rates reliably
+            // GPU encoders have a floor on some content; x264 honours low rates reliably.
+            // Always drop hw_decode too so x264 never receives GPU surfaces.
             *encoder = Encoder::X264;
+            *hw_decode = false;
             *video_bitrate = planned_bitrate;
             attempt = 0;
         } else {
@@ -132,7 +183,9 @@ fn run_once(tools: &Tools, job: &ExportJob, cancel: &CancelFlag, report: &mut dy
         let Ok(line) = line else { break };
         if let Some(us) = line.strip_prefix("out_time_us=") {
             if let Ok(us) = us.trim().parse::<f64>() {
-                report(us / 1e6 / job.duration);
+                if job.duration > 0.0 {
+                    report(us / 1e6 / job.duration);
+                }
             }
         } else if line.trim() == "progress=end" {
             report(1.0);
@@ -157,7 +210,7 @@ fn run_once(tools: &Tools, job: &ExportJob, cancel: &CancelFlag, report: &mut dy
 
 /// Create the output file, failing if the name is already taken (ffmpeg's `-y`
 /// then only overwrites the empty file this run just made).
-fn claim(output: &std::path::Path) -> Result<()> {
+pub fn claim(output: &std::path::Path) -> Result<()> {
     match std::fs::OpenOptions::new().write(true).create_new(true).open(output) {
         Ok(_) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(EngineError::InvalidRequest(format!(
@@ -179,7 +232,7 @@ fn collect_log(stderr: impl Read, log: &Mutex<VecDeque<String>>) {
     }
 }
 
-/// Run every job in order. A failed clip doesn't stop the rest; after a cancel,
+/// Run every job sequentially in order. A failed clip doesn't stop the rest; after a cancel,
 /// the remaining clips are reported as cancelled.
 pub fn run_all(tools: &Tools, jobs: &[ExportJob], cancel: &CancelFlag, on_event: &mut dyn FnMut(RunEvent)) -> Vec<ClipOutcome> {
     let count = jobs.len();
@@ -206,6 +259,137 @@ pub fn run_all(tools: &Tools, jobs: &[ExportJob], cancel: &CancelFlag, on_event:
             outcome
         })
         .collect()
+}
+
+/// Run jobs with workload-aware parallelism (up to 3 concurrent lossless copies or GPU encodes,
+/// up to 2 concurrent x264 encodes with split threads).
+///
+/// For NVENC batches of 2+ clips, assigns slot 0 to CUDA hardware decode while other slots decode
+/// on the CPU so both decoders work simultaneously. Failed parallel GPU jobs are held back and
+/// retried sequentially on the GPU before allowing CPU fallback or reporting failure.
+pub fn run_all_parallel(
+    tools: &Tools,
+    jobs: &[ExportJob],
+    cancel: &CancelFlag,
+    on_event: &mut dyn FnMut(RunEvent),
+) -> Vec<ClipOutcome> {
+    if jobs.len() <= 1 {
+        return run_all(tools, jobs, cancel, on_event);
+    }
+
+    let (concurrency, is_hw_batch) = match &jobs[0].kind {
+        JobKind::Copy | JobKind::Remux { .. } => (jobs.len().min(3), false),
+        JobKind::Encode { encoder, .. } if encoder.is_hardware() => (jobs.len().min(3), true),
+        // x264 -preset medium already saturates CPU cores; keep sequential so 3-clip batches don't slow down.
+        JobKind::Encode { .. } => return run_all(tools, jobs, cancel, on_event),
+    };
+
+    let count = jobs.len();
+    let outcomes: Arc<Mutex<Vec<Option<ClipOutcome>>>> = Arc::new(Mutex::new(vec![None; count]));
+    let retry_indices: Arc<Mutex<Vec<usize>>> = Arc::new(Mutex::new(Vec::new()));
+    let next_idx = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (tx, rx) = mpsc::channel::<RunEvent>();
+
+    std::thread::scope(|scope| {
+        for slot in 0..concurrency {
+            let tx = tx.clone();
+            let outcomes = Arc::clone(&outcomes);
+            let retry_indices = Arc::clone(&retry_indices);
+            let next_idx = Arc::clone(&next_idx);
+            scope.spawn(move || loop {
+                let idx = next_idx.fetch_add(1, Ordering::SeqCst);
+                if idx >= count {
+                    break;
+                }
+                let mut job = jobs[idx].clone();
+                let n = job.clip_number;
+                if cancel.is_cancelled() {
+                    let outcome = ClipOutcome::Cancelled;
+                    outcomes.lock().unwrap()[idx] = Some(outcome.clone());
+                    let _ = tx.send(RunEvent::ClipFinished { clip_number: n, outcome });
+                    continue;
+                }
+
+                // Hybrid scheduling: give slot 0 CUDA decode on verified NVENC multi-clip batches,
+                // keep other slots on CPU decode so CPU cores + NVDEC run in parallel.
+                if let JobKind::Encode { encoder, hw_decode, source_codec, .. } = &mut job.kind {
+                    if slot == 0 && *encoder == Encoder::Nvenc && is_cuda_decodable(source_codec) {
+                        *hw_decode = true;
+                    }
+                }
+
+                let _ = tx.send(RunEvent::ClipStarted { clip_number: n, clip_count: count });
+                let allow_cpu = !is_hw_batch;
+                let res = run_job_ex(tools, &job, cancel, allow_cpu, &mut |fraction| {
+                    let _ = tx.send(RunEvent::Progress { clip_number: n, fraction });
+                });
+                match res {
+                    Ok(output) => {
+                        let size_bytes = std::fs::metadata(&output).map(|m| m.len()).unwrap_or(0);
+                        let outcome = ClipOutcome::Done { output, size_bytes };
+                        outcomes.lock().unwrap()[idx] = Some(outcome.clone());
+                        let _ = tx.send(RunEvent::ClipFinished { clip_number: n, outcome });
+                    }
+                    Err(EngineError::Cancelled) => {
+                        let outcome = ClipOutcome::Cancelled;
+                        outcomes.lock().unwrap()[idx] = Some(outcome.clone());
+                        let _ = tx.send(RunEvent::ClipFinished { clip_number: n, outcome });
+                    }
+                    Err(EngineError::Ffmpeg { .. }) if is_hw_batch => {
+                        // Hold back failure and retry sequentially on GPU (with CPU fallback enabled)
+                        // in case parallel GPU sessions hit a driver session or VRAM limit.
+                        let _ = tx.send(RunEvent::Progress { clip_number: n, fraction: 0.0 });
+                        retry_indices.lock().unwrap().push(idx);
+                    }
+                    Err(e) => {
+                        let outcome = ClipOutcome::Failed { error: e.user_message(), detail: e.to_string() };
+                        outcomes.lock().unwrap()[idx] = Some(outcome.clone());
+                        let _ = tx.send(RunEvent::ClipFinished { clip_number: n, outcome });
+                    }
+                }
+            });
+        }
+        drop(tx);
+        for ev in rx {
+            on_event(ev);
+        }
+    });
+
+    // Sequential retry for any parallel GPU jobs that failed during the concurrent wave.
+    let mut retries = retry_indices.lock().unwrap().clone();
+    retries.sort_unstable();
+    for idx in retries {
+        let mut job = jobs[idx].clone();
+        let n = job.clip_number;
+        if let JobKind::Encode { hw_decode, .. } = &mut job.kind {
+            *hw_decode = false;
+        }
+        let outcome = if cancel.is_cancelled() {
+            ClipOutcome::Cancelled
+        } else {
+            let res = run_job_ex(tools, &job, cancel, true, &mut |fraction| {
+                on_event(RunEvent::Progress { clip_number: n, fraction });
+            });
+            match res {
+                Ok(output) => {
+                    let size_bytes = std::fs::metadata(&output).map(|m| m.len()).unwrap_or(0);
+                    ClipOutcome::Done { output, size_bytes }
+                }
+                Err(EngineError::Cancelled) => ClipOutcome::Cancelled,
+                Err(e) => ClipOutcome::Failed { error: e.user_message(), detail: e.to_string() },
+            }
+        };
+        outcomes.lock().unwrap()[idx] = Some(outcome.clone());
+        on_event(RunEvent::ClipFinished { clip_number: n, outcome });
+    }
+
+    let final_outcomes: Vec<ClipOutcome> = outcomes
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|o| o.clone().unwrap_or(ClipOutcome::Cancelled))
+        .collect();
+    final_outcomes
 }
 
 #[cfg(test)]
