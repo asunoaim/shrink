@@ -1,19 +1,14 @@
 <script lang="ts">
   import { fmtClock, fmtTime } from "$lib/format";
-  import {
-    addSection,
-    moveSection,
-    numbered,
-    resizeSection,
-    type Edge,
-    type Section,
-  } from "$lib/sections";
+  import { addSection, moveSection, numbered, resizeSection, type Edge, type Section } from "$lib/sections";
   import { actualStart, wheelSeconds } from "$lib/slider";
 
   let {
     duration,
     currentTime,
     onseek,
+    activeId,
+    peaks,
     thumbs,
     keyframes,
     showActualStart,
@@ -24,6 +19,8 @@
     duration: number;
     currentTime: number;
     onseek: (t: number) => void;
+    activeId?: number;
+    peaks: number[];
     thumbs: string | null;
     keyframes: number[];
     showActualStart: boolean;
@@ -45,6 +42,7 @@
 
   const pct = (t: number) => `${(t / duration) * 100}%`;
   const ticks = $derived(tickTimes(duration));
+  const peakMax = $derived(Math.max(1, ...peaks));
   const list = $derived(numbered(sections));
 
   function tickTimes(d: number): number[] {
@@ -147,25 +145,41 @@
   onpointerleave={() => (hover = null)}
   onwheel={onWheel}
 >
-  <div class="ruler" role="presentation" onpointerdown={onScrubDown} title="Drag to scrub · mouse wheel skips 1 s (Shift: 5 s)">
+  <div
+    class="ruler"
+    role="presentation"
+    onpointerdown={onScrubDown}
+    title="Drag to scrub · mouse wheel skips 1 s (Shift: 5 s)"
+  >
     {#each ticks as t}
       <span class="tick" style:left={pct(t)}>{fmtTime(t).replace(/\.\d$/, "")}</span>
     {/each}
   </div>
 
   <div class="track" bind:this={track} role="presentation" onpointerdown={onTrackDown}>
-    <div class="strip" style:background-image={thumbs ? `url("${thumbs}")` : "none"}></div>
+    {#if peaks.length}
+      <div class="wave" aria-hidden="true">
+        {#each peaks as peak}<i style:height={Math.max(4, Math.sqrt(peak / peakMax) * 100) + "%"}></i>{/each}
+      </div>
+    {:else}
+      <div class="strip" style:background-image={thumbs ? `url("${thumbs}")` : "none"}></div>
+    {/if}
 
     {#each list as s (s.id)}
       {@const real = showActualStart ? actualStart(keyframes, s.start) : s.start}
       {#if showActualStart && s.start - real > 0.05}
-        <div class="lead" style:left={pct(real)} style:width={pct(s.start - real)} title="Lossless cuts start at the closest point before your mark">
+        <div
+          class="lead"
+          style:left={pct(real)}
+          style:width={pct(s.start - real)}
+          title="Lossless cuts start at the closest point before your mark"
+        >
           <span class="lead-label">starts {fmtClock(real)}</span>
         </div>
       {/if}
       <div
         class="section"
-        class:selected={selected === s.id}
+        class:selected={activeId === s.id}
         style:left={pct(s.start)}
         style:width={pct(s.end - s.start)}
         role="presentation"
@@ -178,7 +192,11 @@
     {/each}
 
     {#if drag?.kind === "draw" && drag.moved}
-      <div class="section drawing" style:left={pct(Math.min(drag.from, drag.to))} style:width={pct(Math.abs(drag.to - drag.from))}></div>
+      <div
+        class="section drawing"
+        style:left={pct(Math.min(drag.from, drag.to))}
+        style:width={pct(Math.abs(drag.to - drag.from))}
+      ></div>
     {/if}
 
     {#if pendingIn !== null}
@@ -191,16 +209,24 @@
   {/if}
 
   <div class="playhead" style:left={pct(currentTime)}>
-    <span class="grab" role="slider" tabindex="0" aria-label="Playhead"
-      aria-valuemin={0} aria-valuemax={duration} aria-valuenow={currentTime} aria-valuetext={fmtTime(currentTime)}
-      onpointerdown={onScrubDown}></span>
+    <span
+      class="grab"
+      role="slider"
+      tabindex="0"
+      aria-label="Playhead"
+      aria-valuemin={0}
+      aria-valuemax={duration}
+      aria-valuenow={currentTime}
+      aria-valuetext={fmtTime(currentTime)}
+      onpointerdown={onScrubDown}
+    ></span>
   </div>
 </div>
 
 <style>
   .timeline {
     position: relative;
-    margin: var(--s3) var(--s1) 0;
+    margin: 0 var(--s1) var(--s4);
   }
   .ruler {
     position: relative;
@@ -224,6 +250,9 @@
     font-variant-numeric: tabular-nums;
     pointer-events: none;
   }
+  .tick:last-child:not(:first-child) {
+    transform: translateX(-100%);
+  }
   .tick:first-child {
     transform: none;
   }
@@ -232,35 +261,57 @@
     height: 58px; /* geometry */
     cursor: crosshair;
   }
+  .wave {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    gap: 1px;
+    background: var(--panel);
+    border-radius: var(--r-sm);
+    padding: var(--s4) 0 var(--s1);
+    overflow: hidden;
+  }
+  .wave i {
+    flex: 1;
+    background: var(--muted);
+    opacity: 0.8;
+    border-radius: var(--r-sm);
+  }
   .strip {
     position: absolute;
     inset: 6px 0; /* geometry */
     border-radius: var(--r-md);
     background-color: var(--panel-2);
     background-size: 100% 100%;
-    opacity: 0.8;
+    opacity: 0.55;
   }
   .section {
     position: absolute;
     top: 2px; /* geometry */
     bottom: 2px; /* geometry */
     border-radius: var(--r-md);
-    border: 2px solid var(--accent);
-    background: var(--accent-soft);
+    border: 1px solid var(--muted-hi);
+    background: var(--tint);
     cursor: grab;
     min-width: 6px; /* geometry */
   }
   .section.selected {
     background: var(--accent-strong);
-    box-shadow: 0 0 0 3px var(--accent-soft); /* geometry */
+    border: 2px solid var(--accent);
+    border-inline-width: var(--r-sm);
   }
   .section.drawing {
     border-style: dashed;
     pointer-events: none;
   }
+  .section:not(.selected) .badge {
+    background: var(--panel-2);
+    color: var(--text);
+  }
   .badge {
     position: absolute;
-    top: -10px; /* geometry */
+    top: 2px; /* geometry */
     left: 6px; /* geometry */
     font-style: normal;
     font-size: var(--t-xs);
@@ -313,7 +364,7 @@
   }
   .playhead {
     position: absolute;
-    top: 4px; /* geometry */
+    top: 22px; /* geometry */
     bottom: -2px; /* geometry */
     width: 2px; /* geometry */
     margin-left: -1px; /* geometry */
@@ -324,7 +375,7 @@
   /* big, forgiving grab zone: the knob plus a wide strip down the whole timeline */
   .grab {
     position: absolute;
-    top: -4px; /* geometry */
+    top: -5px; /* geometry */
     bottom: 0;
     left: -12px; /* geometry */
     width: 26px; /* geometry */
@@ -335,18 +386,18 @@
     content: "";
     position: absolute;
     top: 0;
-    left: 4px; /* geometry */
-    width: 18px; /* geometry */
-    height: 18px; /* geometry */
-    border-radius: 50%;
+    left: 6px; /* geometry */
+    width: 14px; /* geometry */
+    height: var(--s3);
+    clip-path: polygon(0 0, 100% 0, 50% 100%); /* geometry */
     background: var(--text);
     box-shadow: var(--shadow);
-    transition: transform 0.1s;
   }
   .grab:hover::before,
   .scrubbing .grab::before {
-    transform: scale(1.15);
-    box-shadow: 0 0 0 4px var(--knob-halo), var(--shadow); /* geometry */
+    box-shadow:
+      0 0 0 var(--s1) var(--knob-halo),
+      var(--shadow); /* geometry */
   }
   .ghost {
     position: absolute;

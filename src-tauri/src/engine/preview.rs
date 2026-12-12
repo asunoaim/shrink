@@ -58,3 +58,24 @@ pub fn proxy_job(info: &ClipInfo, out: &Path, encoder: Encoder) -> ExportJob {
         },
     }
 }
+
+/// A bounded mono sample for the timeline. Long recordings keep the thumbnail strip.
+pub fn waveform(tools: &Tools, info: &ClipInfo) -> Result<Vec<u16>> {
+    if info.audio_tracks.is_empty() || info.duration > 1800.0 {
+        return Ok(Vec::new());
+    }
+    let audio = tools.cmd(Tool::Ffmpeg)
+        .args(["-nostdin", "-v", "error", "-i"])
+        .arg(&info.path)
+        .args(["-map", "0:a:0", "-t", "1800", "-ac", "1", "-ar", "4000", "-f", "s16le", "pipe:1"])
+        .output()?;
+    if !audio.status.success() || audio.stdout.len() < 2 {
+        return Ok(Vec::new());
+    }
+    let mut peaks = vec![0u16; 320];
+    for (i, sample) in audio.stdout.chunks_exact(2).enumerate() {
+        let bin = i * peaks.len() / (audio.stdout.len() / 2);
+        peaks[bin] = peaks[bin].max(i16::from_le_bytes([sample[0], sample[1]]).unsigned_abs());
+    }
+    Ok(peaks)
+}

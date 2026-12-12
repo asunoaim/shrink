@@ -1,4 +1,4 @@
-/* Paper & Ember — Dusk. The only place for colors, spacing, type, radius and effects. */
+/* Charcoal and mint. The only place for colors, spacing, type, radius and effects. */
 @import "@fontsource/inter/latin-400.css";
 @import "@fontsource/inter/latin-500.css";
 @import "@fontsource/inter/latin-600.css";
@@ -6,31 +6,31 @@
 
 :root {
   /* color */
-  --bg: #2b2622;
-  --panel: #342e29;
-  --panel-2: #403832;
-  --line: #4a4139;
-  --text: #f3ebdf;
-  --muted: #a8998a;
-  --muted-hi: #bcae9f; /* labels on --panel-2: 5.3:1 */
-  --accent: #ef6a3f;
-  --accent-soft: rgba(239, 106, 63, 0.16);
-  --accent-strong: rgba(239, 106, 63, 0.3);
-  --on-accent: #2b2622; /* 4.8:1 on --accent */
+  --bg: #111417;
+  --panel: #191f24;
+  --panel-2: #242b30;
+  --line: #354049;
+  --text: #f1f5f7;
+  --muted: #9daab3;
+  --muted-hi: #bbc6ce; /* labels on --panel-2: 5.3:1 */
+  --accent: #82e6cf;
+  --accent-soft: rgba(130, 230, 207, 0.16);
+  --accent-strong: rgba(130, 230, 207, 0.3);
+  --on-accent: #111417; /* 4.8:1 on --accent */
   --warn: #f2b640;
   --warn-soft: rgba(242, 182, 64, 0.12);
   --warn-zone: rgba(242, 182, 64, 0.32);
   --warn-ring: rgba(242, 182, 64, 0.45);
-  --on-warn: #2b2622;
+  --on-warn: #111417;
   --ok: #8fc98a;
-  --stage: #141110; /* behind the video */
-  --scrim: rgba(20, 16, 13, 0.7);
+  --stage: #111417; /* behind the video */
+  --scrim: rgba(17, 20, 23, 0.7);
   --hud-bg: rgba(0, 0, 0, 0.5);
   --hud-bg-hover: rgba(0, 0, 0, 0.7);
   --hud-text: #ffffff;
-  --tint: rgba(243, 235, 223, 0.04);
-  --ghost-line: rgba(243, 235, 223, 0.35);
-  --knob-halo: rgba(243, 235, 223, 0.2);
+  --tint: rgba(241, 245, 247, 0.04);
+  --ghost-line: rgba(241, 245, 247, 0.35);
+  --knob-halo: rgba(241, 245, 247, 0.2);
   --shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
 
   /* spacing */
@@ -92,14 +92,14 @@ button {
   border: none;
   font-weight: var(--w-bold);
   padding: var(--s2) var(--s4);
-  border-radius: var(--r-pill);
+  border-radius: var(--r-sm);
   background: var(--accent);
   color: var(--on-accent);
   white-space: nowrap;
-  transition: filter 0.15s, transform 0.05s;
+
 }
 .btn:hover { filter: brightness(1.08); }
-.btn:active { transform: translateY(1px); }
+
 .btn:disabled { opacity: 0.45; cursor: default; filter: none; }
 .btn.ghost {
   background: transparent;

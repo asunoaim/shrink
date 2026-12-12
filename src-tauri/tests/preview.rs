@@ -41,3 +41,14 @@ fn proxy_is_small_seekable_h264() {
     // a keyframe every half second makes scrubbing smooth
     assert!(p.keyframes.len() >= 19, "{:?}", p.keyframes);
 }
+
+#[test]
+fn timeline_has_audio_peaks_or_falls_back_to_thumbnails() {
+    let tools = common::tools();
+    let info = probe(&tools, &common::fixture_two_tracks()).unwrap();
+    let peaks = shrink_lib::engine::preview::waveform(&tools, &info).unwrap();
+    assert_eq!(peaks.len(), 320);
+    assert!(peaks.iter().any(|&v| v > 0));
+    let silent = probe(&tools, &common::fixture_no_audio()).unwrap();
+    assert!(shrink_lib::engine::preview::waveform(&tools, &silent).unwrap().is_empty());
+}
