@@ -53,6 +53,7 @@ pub fn proxy_job(info: &ClipInfo, out: &Path, encoder: Encoder) -> ExportJob {
             encoder,
             video_bitrate: PROXY_BPS,
             target_bytes: None,
+            cuts: Vec::new(),
             scale,
             gop: Some(((info.fps / 2.0).round() as u32).max(1)),
         },

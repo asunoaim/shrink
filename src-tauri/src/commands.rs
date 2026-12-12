@@ -230,7 +230,7 @@ pub async fn waveform(state: State<'_, AppState>, path: PathBuf) -> Result<Vec<u
     preview::waveform(&state.tools()?, &state.clip_if(&path)?)
 }
 
-/// Render a single highlight with the same planner and size checks as Export.
+/// Render one clipboard file with the same planner and size checks as Export.
 /// The editor checks that the cut still matches before updating the clipboard.
 #[tauri::command]
 pub async fn prepare_clip(
@@ -239,10 +239,7 @@ pub async fn prepare_clip(
     path: PathBuf,
     mut request: ExportRequest,
 ) -> Result<PathBuf> {
-    if request.sections.len() != 1 {
-        return Err(EngineError::InvalidRequest("select one highlight".into()));
-    }
-    let ((job, tools), cancel) = state.begin_export(|| {
+    let ((jobs, tools), cancel) = state.begin_export(|| {
         let tools = state.tools()?;
         let mut info = state.clip_if(&path)?;
         if matches!(request.mode, plan::Mode::Original) {
@@ -250,10 +247,10 @@ pub async fn prepare_clip(
         }
         request.out_dir = clip_cache(&app)?;
         std::fs::create_dir_all(&request.out_dir)?;
-        let mut jobs = plan::plan(&info, &request, state.encoder(&tools), &|p| p.exists())?;
-        Ok((jobs.remove(0), tools))
+        let jobs = plan::plan_copy(&info, &request, state.encoder(&tools), &|p| p.exists())?;
+        Ok((jobs, tools))
     })?;
-    let result = runner::run_job(&tools, &job, &cancel, &mut |fraction| {
+    let result = runner::prepare_file(&tools, jobs, &cancel, &mut |fraction| {
         let _ = app.emit("clip-progress", fraction);
     });
     state.exporting.store(false, std::sync::atomic::Ordering::SeqCst);
