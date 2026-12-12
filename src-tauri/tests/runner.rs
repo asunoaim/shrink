@@ -191,3 +191,74 @@ fn ffmpeg_is_killed_when_its_job_object_closes() {
     child.wait().unwrap(); // (killed processes report exit code 0, so only timing proves it)
     assert!(t.elapsed() < Duration::from_secs(5), "ran {:?} of a 60 s real-time job", t.elapsed());
 }
+
+#[test]
+fn combines_three_clips_in_timeline_order_and_cleans_up() {
+    let dir = common::out_dir();
+    let src = common::fixture_two_tracks();
+    let jobs = jobs_for(&src, dir.path(), &[(7.0, 8.0), (1.0, 2.0), (4.0, 5.0)], Mode::Original, &[0, 1], Encoder::X264);
+    let tools = common::tools();
+    let file = shrink_lib::engine::runner::prepare_file(&tools, jobs, &CancelFlag::new(), &mut |_| {}).unwrap();
+    let info = probe(&tools, &file).unwrap();
+    assert_eq!(info.audio_tracks.len(), 2);
+    assert!((info.duration - 3.0).abs() < 0.4, "{}", info.duration);
+    let frames = frame_hashes(&tools, &file, 0.0, 220);
+    for (i, start) in [1.0, 4.0, 7.0].into_iter().enumerate() {
+        let expected = frame_hashes(&tools, &src, start + 0.5, 1);
+        assert!(frames[i * 60..(i + 1) * 60].contains(&expected[0]));
+    }
+    assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+}
+
+#[test]
+fn combined_shrink_supports_muted_clips_and_cancellation() {
+    use shrink_lib::engine::runner::prepare_file;
+    let dir = common::out_dir();
+    let mode = Mode::Shrink { target_bytes: 300 * KIB, format: None };
+    let jobs = combined_jobs(dir.path(), mode, &[]).unwrap();
+    let tools = common::tools();
+    let cancel = CancelFlag::new();
+    let result = prepare_file(&tools, jobs.clone(), &cancel, &mut |_| cancel.cancel());
+    assert!(matches!(result, Err(EngineError::Cancelled)));
+    assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+    let file = prepare_file(&tools, jobs, &CancelFlag::new(), &mut |_| {}).unwrap();
+    let info = probe(&tools, &file).unwrap();
+    assert!(info.audio_tracks.is_empty());
+    assert!((info.duration - 2.7).abs() < 0.1);
+    assert!(info.size_bytes <= 300 * KIB);
+}
+
+fn combined_jobs(dir: &Path, mode: Mode, audio: &[usize]) -> Result<Vec<ExportJob>, EngineError> {
+    let info = probe(&common::tools(), &common::fixture_two_tracks()).unwrap();
+    let req = ExportRequest {
+        sections: vec![
+            Section { start: 5.5, end: 7.0, number: None },
+            Section { start: 0.2, end: 1.4, number: None },
+        ],
+        mode,
+        audio_tracks: audio.to_vec(),
+        out_dir: dir.to_path_buf(),
+    };
+    shrink_lib::engine::plan::plan_copy(&info, &req, Encoder::X264, &|p| p.exists())
+}
+
+#[test]
+fn combined_video_shares_one_limit_including_audio() {
+    let dir = common::out_dir();
+    let tools = common::tools();
+    let format = shrink_lib::engine::quality::Format { width: 320, height: 180, fps: 30.0 };
+    for tracks in [&[0][..], &[0, 1][..]] {
+        let mode = Mode::Shrink { target_bytes: 180 * KIB, format: Some(format) };
+        let jobs = combined_jobs(dir.path(), mode, tracks).unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].start, 0.2);
+        let file = shrink_lib::engine::runner::prepare_file(&tools, jobs, &CancelFlag::new(), &mut |_| {}).unwrap();
+        let info = probe(&tools, &file).unwrap();
+        assert!(info.size_bytes <= 180 * KIB);
+        assert_eq!(info.audio_tracks.len(), 1);
+        assert_eq!(info.height, 180);
+        assert!((info.duration - 2.7).abs() < 0.1);
+    }
+    let tiny = Mode::Shrink { target_bytes: 60 * KIB, format: None };
+    assert!(matches!(combined_jobs(dir.path(), tiny, &[0]), Err(EngineError::InvalidRequest(_))));
+}
