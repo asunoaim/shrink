@@ -225,6 +225,11 @@ pub async fn start_export(
     Ok(jobs)
 }
 
+#[tauri::command]
+pub async fn waveform(state: State<'_, AppState>, path: PathBuf) -> Result<Vec<u16>> {
+    preview::waveform(&state.tools()?, &state.clip_if(&path)?)
+}
+
 /// Render a single highlight with the same planner and size checks as Export.
 /// The editor checks that the cut still matches before updating the clipboard.
 #[tauri::command]
