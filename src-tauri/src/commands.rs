@@ -592,18 +592,36 @@ pub async fn prepare_clip(
         state.exporting.store(false, Ordering::SeqCst);
 
         let finished_tmp = result?;
-        if std::fs::rename(&finished_tmp, &target_path).is_err() {
-            let _ = std::fs::remove_file(&target_path);
-            if let Err(e) = std::fs::rename(&finished_tmp, &target_path) {
-                let _ = std::fs::remove_file(&finished_tmp);
-                return Err(e.into());
-            }
-        }
+        commit_temp_file(&finished_tmp, &target_path)?;
         allow(&app, &target_path)?;
         Ok(target_path)
     })
     .await
     .map_err(|e| EngineError::InvalidRequest(e.to_string()))?
+}
+
+/// Move a finished temp file into `target_path` without ever deleting a valid non-empty destination
+/// created concurrently. Only replaces stale 0-byte files and always cleans up `tmp` on failure.
+fn commit_temp_file(tmp: &Path, target_path: &Path) -> Result<()> {
+    if target_path.metadata().is_ok_and(|m| m.is_file() && m.len() > 0) {
+        let _ = std::fs::remove_file(tmp);
+        return Ok(());
+    }
+    if let Err(first_err) = std::fs::rename(tmp, target_path) {
+        if target_path.metadata().is_ok_and(|m| m.is_file() && m.len() > 0) {
+            let _ = std::fs::remove_file(tmp);
+            return Ok(());
+        }
+        if target_path.metadata().is_ok_and(|m| m.is_file() && m.len() == 0) {
+            let _ = std::fs::remove_file(target_path);
+            if std::fs::rename(tmp, target_path).is_ok() {
+                return Ok(());
+            }
+        }
+        let _ = std::fs::remove_file(tmp);
+        return Err(first_err.into());
+    }
+    Ok(())
 }
 
 /// Expose an already-cached clip under a new readable filename (for example after renumbering)
@@ -621,13 +639,7 @@ fn alias_cached_file(existing: &Path, target_path: &Path, ext: &str, cancel: &Ca
     let seq = CACHE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = target_path.with_file_name(format!(".alias-tmp-{}-{seq}.{ext}", std::process::id()));
     runner::copy_file_cancellable(existing, &tmp, cancel, &mut |_| {})?;
-    if std::fs::rename(&tmp, target_path).is_err() {
-        let _ = std::fs::remove_file(target_path);
-        if let Err(e) = std::fs::rename(&tmp, target_path) {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(e.into());
-        }
-    }
+    commit_temp_file(&tmp, target_path)?;
     Ok(target_path.to_path_buf())
 }
 
@@ -996,5 +1008,17 @@ mod tests {
         let ok2 = alias_cached_file(&src, &dst2, "mp4", &CancelFlag::new()).unwrap();
         assert_eq!(ok2, dst2);
         assert_eq!(std::fs::read(&dst2).unwrap(), b"full-video-bytes");
+
+        // Non-empty destination created concurrently is preserved instead of deleted
+        let dst3 = dir.path().join("clip 4.mp4");
+        std::fs::write(&dst3, b"existing-valid-clip").unwrap();
+        let ok3 = alias_cached_file(&src, &dst3, "mp4", &CancelFlag::new()).unwrap();
+        assert_eq!(ok3, dst3);
+        assert_eq!(std::fs::read(&dst3).unwrap(), b"existing-valid-clip");
+        let leftover_tmps2 = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().starts_with(".alias-tmp-"));
+        assert!(!leftover_tmps2, "temp alias file should be cleaned up when destination exists");
     }
 }
