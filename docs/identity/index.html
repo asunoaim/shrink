@@ -143,7 +143,10 @@
       background: var(--bg);
       container-type: size;
     }
-    .stage img {
+    .frame {
+      position: relative;
+      overflow: hidden;
+      isolation: isolate;
       width: min(100cqw, 177.68cqh);
       max-height: 100%;
       aspect-ratio: 16/9;
@@ -461,11 +464,11 @@
       justify-content: flex-start;
       gap: 22px;
     }
-    .roll .copy,
+    .roll .one,
     .roll #single {
       display: none;
     }
-    body:not(.roll) #upload,
+
     body:not(.roll) .each,
     body:not(.roll) #batch {
       display: none;
@@ -613,6 +616,146 @@
         gap: 4px;
       }
     }
+
+    .frame img,
+    .frame canvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+    .frame canvas,
+    .frame input,
+    .split,
+    .tag {
+      position: absolute;
+    }
+    .frame canvas {
+      inset: 0;
+      clip-path: inset(0 0 0 var(--split));
+    }
+    .frame input {
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      opacity: 0;
+      cursor: ew-resize;
+      z-index: 3;
+    }
+    .frame:has(:focus-visible) {
+      outline: 2px solid var(--active);
+      outline-offset: 3px;
+    }
+    .split {
+      left: var(--split);
+      top: 0;
+      bottom: 0;
+      background: white;
+      width: 2px;
+      box-shadow: 0 0 2px #111;
+    }
+    .split svg {
+      position: absolute;
+      top: 50%;
+      left: 1px;
+      transform: translate(-50%, -50%);
+      background: white;
+      color: #101619;
+      border-radius: 50%;
+      width: 32px;
+      height: 32px;
+      padding: 5px;
+    }
+    .tag {
+      top: 12px;
+      background: #101519ed;
+      color: white;
+      line-height: 26px;
+      padding: 0 10px;
+      border-radius: 5px;
+      font-size: 13px;
+      font-weight: 500;
+      pointer-events: none;
+    }
+    .source {
+      left: 12px;
+    }
+    .result {
+      right: 12px;
+    }
+    #compare {
+      border: 1px solid var(--line);
+      font-size: 13px;
+      gap: 7px;
+      white-space: nowrap;
+    }
+    #compare[aria-pressed="true"] {
+      color: var(--active);
+      background: var(--well);
+    }
+    #compare:disabled {
+      color: var(--muted);
+      cursor: default;
+    }
+    #quality {
+      font-size: 13px;
+      color: var(--muted);
+      line-height: 18px;
+    }
+    #quality b {
+      display: block;
+      color: var(--ink);
+      font-weight: 500;
+    }
+    #quality[data-warn="true"] b {
+      color: #ffcb86;
+    }
+    .roll #quality[data-warn="true"] b {
+      color: #904200;
+    }
+    .roll #quality {
+      order: -1;
+    }
+    .roll #compare {
+      order: -2;
+    }
+    #clipboard {
+      margin: 0;
+    }
+    dialog label {
+      margin-bottom: 20px;
+    }
+    @media (max-width: 1060px) {
+      body:not(.roll) .target {
+        display: none;
+      }
+      body:not(.roll) footer {
+        gap: 10px;
+        padding-inline: 12px;
+      }
+      body:not(.roll) #limit select {
+        min-width: 0;
+        padding: 0 3px;
+      }
+      body:not(.roll) .sound {
+        font-size: 13px;
+      }
+      body:not(.roll) #single small {
+        display: none;
+      }
+    }
+    @media (max-width: 930px) {
+      body:not(.roll) #single {
+        font-size: 13px;
+      }
+
+      body:not(.roll) #compare svg {
+        display: none;
+      }
+      body:not(.roll) #quality {
+        font-size: 12px;
+      }
+    }
   </style>
   <header>
     <strong><img src="shrink.svg" alt="" />shrink</strong>
@@ -637,7 +780,31 @@
   </header>
   <main>
     <section class="stage">
-      <img src="rally.webp" alt="A rally car drifting on a mountain road" />
+      <div class="frame" style="--split: 50%">
+        <img
+          id="source"
+          src="rally.webp"
+          alt="A rally car drifting on a mountain road"
+        />
+        <div id="comparison" hidden>
+          <canvas aria-hidden="true"></canvas>
+          <div class="split">
+            <svg viewBox="0 0 24 24">
+              <path d="M8 8l-4 4 4 4m8-8 4 4-4 4" />
+            </svg>
+          </div>
+          <span class="tag source">Original</span
+          ><span class="tag result"></span>
+          <input
+            id="divider"
+            type="range"
+            min="0"
+            max="100"
+            value="50"
+            aria-label="Original shown on the left, in percent"
+          />
+        </div>
+      </div>
     </section>
     <div class="tools">
       <div class="row">
@@ -690,15 +857,25 @@
           ><span class="each">per clip</span></label
         >
         <label class="sound"
-          ><input type="checkbox" checked />Include audio</label
+          ><input
+            id="audio"
+            type="checkbox"
+            checked
+            aria-label="Include audio"
+          />Audio</label
         >
+        <button id="compare" aria-pressed="false" aria-controls="comparison">
+          <svg viewBox="0 0 24 24">
+            <path d="M12 2v20M8 5H3v14h5m8-14h5v14h-5" /></svg
+          >Compare
+        </button>
+        <div id="quality" aria-live="polite"></div>
         <div id="single"></div>
         <button class="export">
           <span id="batch">Export 3 clips</span
-          ><span class="copy">Copy for Discord</span>
+          ><span class="one">Export clip</span>
           <svg viewBox="0 0 24 24">
             <path id="upload" d="M12 15V3m-5 5 5-5 5 5M4 14v6h16v-6" />
-            <path class="copy" d="M8 8h12v13H8zM15 5V3H4v13h1" />
           </svg>
         </button>
       </footer>
@@ -707,6 +884,10 @@
   <dialog>
     <h2></h2>
     <p></p>
+    <label id="copyOption" hidden
+      ><input type="checkbox" id="clipboard" checked />Copy to clipboard after
+      export</label
+    >
     <form method="dialog"><button class="border">Close</button></form>
   </dialog>
   <script>
@@ -762,6 +943,7 @@
       draw();
     }
     function draw() {
+      updateQuality();
       const [a, b] = clips[selected];
       $("#single").innerHTML =
         `Clip ${pad(selected + 1)} · ${b - a}s<small>${clock(a)} → ${clock(b)}</small>`;
@@ -828,6 +1010,7 @@
       pause();
       $("dialog h2").textContent = title;
       $("dialog p").textContent = copy;
+      $("#copyOption").hidden = title !== "Export preview";
       dialog.showModal();
     }
     function mark(edge) {
@@ -852,23 +1035,85 @@
     $("#help").onclick = () =>
       show(
         "Try the mockup",
-        "Click the waveform to seek. Q and E select highlights. I and O adjust the selected start and end to the nearest second. Space moves the cursor over a still image. Cut copies the selected clip. Roll exports all three. Both actions show a preview here.",
+        "Click the waveform to seek. Q and E select highlights. I and O adjust the selected start and end to the nearest second. Space moves the cursor over a still image. Choose Compare and drag the divider to see simulated detail loss. Cut exports one clip. Roll exports all three.",
       );
-    $(".export").onclick = () =>
+    $(".export").onclick = () => {
+      const batch = location.hash === "#roll";
+      const target = $("select").value;
       show(
-        location.hash === "#roll" ? "Export preview" : "Discord copy preview",
-        (location.hash === "#roll"
-          ? "3 files · "
-          : "Clip " + pad(selected + 1) + " · ") +
-          ($("select").value === "Original quality"
-            ? "Original quality"
-            : $("select").value + (location.hash === "#roll" ? " each" : "")) +
+        "Export preview",
+        (batch ? "3 files" : "Clip " + pad(selected + 1)) +
           " · " +
-          ($("input").checked ? "With audio" : "Muted") +
-          (location.hash === "#roll"
-            ? ". This mockup saves no files."
-            : ". The app would copy this file for you to paste into Discord with Ctrl+V. This preview leaves your clipboard unchanged."),
+          target +
+          (batch && target !== "Original quality" ? " each" : "") +
+          " · " +
+          ($("#audio").checked ? "With audio" : "Muted") +
+          ". This mockup leaves your files and clipboard untouched.",
       );
+    };
+    const source = $("#source"),
+      compare = $("#compare"),
+      divider = $("#divider");
+    function updateQuality() {
+      const seconds = clips[selected][1] - clips[selected][0];
+      const mb = parseInt($("select").value);
+      const original = Number.isNaN(mb);
+      const quality = $("#quality");
+      compare.disabled = original;
+      if (original) compare.setAttribute("aria-pressed", "false");
+      $("#comparison").hidden = compare.getAttribute("aria-pressed") !== "true";
+      quality.dataset.warn = "false";
+      if (original) {
+        quality.innerHTML = "<b>Original quality</b>No compression";
+        return;
+      }
+      // Match the video budget and warning thresholds in src-tauri/src/engine/quality.rs.
+      const bps = Math.floor(
+        ((mb * 1024 * 1024 * 8) / seconds -
+          ($("#audio").checked ? 160000 : 0)) *
+          0.97,
+      );
+      const density = bps / (2560 * 1440 * 60);
+      const tight = density < 0.035;
+      quality.dataset.warn = tight;
+      const advice = tight
+        ? "Motion may look blocky"
+        : density < 0.045
+          ? "Some detail loss likely"
+          : "Low risk of detail loss";
+      quality.innerHTML =
+        "<b>" +
+        advice +
+        "</b>" +
+        (bps / 1e6).toFixed(1) +
+        " Mbps · 1440p at 60 fps";
+      $(".result").textContent = mb + " MB · Simulated";
+      if ($("#comparison").hidden || !source.naturalWidth) return;
+      // Illustrate lost detail on this still. This is not a video encoder.
+      const canvas = $("canvas");
+      const scale = Math.min(1, Math.max(0.15, density / 0.055));
+      canvas.width = Math.round(source.naturalWidth * scale);
+      canvas.height = Math.round(source.naturalHeight * scale);
+      const ctx = canvas.getContext("2d");
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+    }
+    source.onload = updateQuality;
+    divider.oninput = () => {
+      $(".frame").style.setProperty("--split", divider.value + "%");
+      $(".source").hidden = divider.value < 20;
+      $(".result").hidden = divider.value > 72;
+    };
+    compare.onclick = () => {
+      compare.setAttribute(
+        "aria-pressed",
+        compare.getAttribute("aria-pressed") !== "true",
+      );
+      updateQuality();
+      if (!$("#comparison").hidden) divider.focus();
+    };
+    $("select").onchange = updateQuality;
+    $("#audio").onchange = updateQuality;
     document.onkeydown = (e) => {
       if (
         dialog.open ||
