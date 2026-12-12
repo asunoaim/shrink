@@ -7,8 +7,8 @@ use super::tools::{Tool, Tools};
 use super::{EngineError, Result};
 use serde::Serialize;
 use std::collections::VecDeque;
-use std::io::{BufRead, BufReader, Read};
-use std::path::PathBuf;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -196,6 +196,50 @@ pub fn prepare_file(tools: &Tools, jobs: Vec<ExportJob>, cancel: &CancelFlag, re
     Ok(output)
 }
 
+/// Copy a cached clip to `output` in 1 MiB chunks while checking `cancel` between every chunk
+/// and after flushing. Removes partial output on cancellation or I/O error.
+pub fn copy_file_cancellable(
+    src_path: &Path,
+    output: &Path,
+    cancel: &CancelFlag,
+    on_progress: &mut dyn FnMut(f64),
+) -> Result<u64> {
+    if cancel.is_cancelled() {
+        return Err(EngineError::Cancelled);
+    }
+    claim(output)?;
+    let copy_res = (|| -> Result<u64> {
+        let mut src = std::fs::File::open(src_path)?;
+        let total = src.metadata().map(|m| m.len()).unwrap_or(0);
+        let mut dst = std::fs::OpenOptions::new().write(true).truncate(true).open(output)?;
+        let mut buf = vec![0u8; 1024 * 1024];
+        let mut copied = 0u64;
+        loop {
+            if cancel.is_cancelled() {
+                return Err(EngineError::Cancelled);
+            }
+            let n = src.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            dst.write_all(&buf[..n])?;
+            copied += n as u64;
+            if total > 0 {
+                on_progress((copied as f64 / total as f64).min(1.0));
+            }
+        }
+        dst.flush()?;
+        if cancel.is_cancelled() {
+            return Err(EngineError::Cancelled);
+        }
+        Ok(copied)
+    })();
+    if copy_res.is_err() {
+        let _ = std::fs::remove_file(output);
+    }
+    copy_res
+}
+
 fn run_once(tools: &Tools, args: Vec<String>, duration: f64, cancel: &CancelFlag, report: &mut dyn FnMut(f64)) -> Result<()> {
     if cancel.is_cancelled() {
         return Err(EngineError::Cancelled);
@@ -250,7 +294,7 @@ fn run_once(tools: &Tools, args: Vec<String>, duration: f64, cancel: &CancelFlag
 
 /// Create the output file, failing if the name is already taken (ffmpeg's `-y`
 /// then only overwrites the empty file this run just made).
-pub fn claim(output: &std::path::Path) -> Result<()> {
+pub fn claim(output: &Path) -> Result<()> {
     match std::fs::OpenOptions::new().write(true).create_new(true).open(output) {
         Ok(_) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(EngineError::InvalidRequest(format!(
@@ -352,8 +396,8 @@ pub fn run_all_parallel(
 
                 // Hybrid scheduling: give slot 0 CUDA decode on verified NVENC multi-clip batches,
                 // keep other slots on CPU decode so CPU cores + NVDEC run in parallel.
-                if let JobKind::Encode { encoder, hw_decode, source_codec, .. } = &mut job.kind {
-                    if slot == 0 && *encoder == Encoder::Nvenc && is_cuda_decodable(source_codec) {
+                if let JobKind::Encode { encoder, hw_decode, source_codec, cuts, .. } = &mut job.kind {
+                    if slot == 0 && cuts.is_empty() && *encoder == Encoder::Nvenc && is_cuda_decodable(source_codec) {
                         *hw_decode = true;
                     }
                 }
@@ -442,5 +486,25 @@ mod tests {
         let b = retry_bitrate(1_000_000, 1_000, 1_100);
         assert_eq!(b, (1_000_000.0 * (1000.0 / 1100.0) * 0.97) as u64);
         assert!(b < 1_000_000);
+    }
+
+    #[test]
+    fn cancellable_copy_respects_cancel_and_removes_partial_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("cached.mp4");
+        let dst = dir.path().join("out.mp4");
+        // 3 MiB source spans multiple 1 MiB copy chunks
+        std::fs::write(&src, vec![0xABu8; 3 * 1024 * 1024]).unwrap();
+
+        let cancel = CancelFlag::new();
+        let c = cancel.clone();
+        let r = copy_file_cancellable(&src, &dst, &cancel, &mut |_| c.cancel());
+        assert!(matches!(r, Err(EngineError::Cancelled)), "{r:?}");
+        assert!(!dst.exists(), "cancelled cached copy must delete partial output");
+
+        // Fresh copy without cancel completes with full byte count
+        let ok = copy_file_cancellable(&src, &dst, &CancelFlag::new(), &mut |_| {}).unwrap();
+        assert_eq!(ok, 3 * 1024 * 1024);
+        assert!(dst.is_file());
     }
 }
