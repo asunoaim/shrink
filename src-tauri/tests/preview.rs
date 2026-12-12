@@ -1,7 +1,9 @@
 mod common;
 
 use shrink_lib::engine::encoder::Encoder;
-use shrink_lib::engine::preview::{proxy_job, thumbnail_strip};
+use shrink_lib::engine::preview::{
+    can_remux_for_preview, load_cached_waveform, proxy_job, proxy_remux_job, save_cached_waveform, thumbnail_strip,
+};
 use shrink_lib::engine::probe::probe;
 use shrink_lib::engine::runner::{run_job, CancelFlag};
 use shrink_lib::engine::tools::Tool;
@@ -51,4 +53,66 @@ fn timeline_has_audio_peaks_or_falls_back_to_thumbnails() {
     assert!(peaks.iter().any(|&v| v > 0));
     let silent = probe(&tools, &common::fixture_no_audio()).unwrap();
     assert!(shrink_lib::engine::preview::waveform(&tools, &silent).unwrap().is_empty());
+
+    let dir = common::out_dir();
+    let cache = dir.path().join("wave.bin");
+    save_cached_waveform(&cache, &peaks).unwrap();
+    assert_eq!(load_cached_waveform(&cache), Some(peaks));
+}
+
+#[test]
+fn mkv_h264_remuxes_losslessly_for_preview() {
+    let t = common::tools();
+    let dir = common::out_dir();
+    let mkv = dir.path().join("obs.mkv");
+    let status = t
+        .cmd(Tool::Ffmpeg)
+        .args(["-hide_banner", "-v", "error", "-y", "-i"])
+        .arg(common::fixture_two_tracks())
+        .args(["-c", "copy"])
+        .arg(&mkv)
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    let info = probe(&t, &mkv).unwrap();
+    assert!(can_remux_for_preview(&info));
+    let out = run_job(&t, &proxy_remux_job(&info, &dir.path().join("proxy.mp4")), &CancelFlag::new(), &mut |_| {}).unwrap();
+    let p = probe(&t, &out).unwrap();
+    assert_eq!(p.video_codec, "h264");
+    assert_eq!(p.audio_tracks.len(), 1);
+    assert!((p.duration - info.duration).abs() < 0.2);
+}
+
+#[test]
+fn parallel_jpeg_thumbnail_strip_has_exact_dimensions() {
+    let t = common::tools();
+    let dir = common::out_dir();
+    // 16s clip triggers the parallel chunked thumbnail path (>= 15s)
+    let clip = dir.path().join("long16.mp4");
+    let status = t
+        .cmd(Tool::Ffmpeg)
+        .args([
+            "-hide_banner", "-v", "error", "-y",
+            "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30:duration=16",
+            "-c:v", "libx264", "-preset", "ultrafast", "-g", "30", "-pix_fmt", "yuv420p",
+        ])
+        .arg(&clip)
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    let info = probe(&t, &clip).unwrap();
+    let jpg = dir.path().join("strip.jpg");
+    thumbnail_strip(&t, &info, &jpg, 12, 72).unwrap();
+
+    let out = t
+        .cmd(Tool::Ffprobe)
+        .args(["-v", "error", "-show_entries", "stream=width,height", "-of", "csv=p=0"])
+        .arg(&jpg)
+        .output()
+        .unwrap();
+    let dims = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    // 640x360 scaled to 72 px tall = 128 px wide, 12 tiles = 1536x72
+    assert_eq!(dims, "1536,72");
 }
