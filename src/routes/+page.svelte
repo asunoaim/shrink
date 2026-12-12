@@ -117,10 +117,10 @@
   const active = $derived(
     orderedCuts.find((c) => c.id === selected) ?? (orderedCuts.length === 1 ? orderedCuts[0] : undefined),
   );
-  let job = $state<"copy" | "compare" | null>(null);
+  let job = $state<"copy" | "combine" | "compare" | null>(null);
   let fraction = $state(0);
   let prepared = $state("");
-  let copied = $state(false);
+  let copied = $state<"copy" | "combine" | null>(null);
   let comparing = $state(false);
   let revision = 0;
   let shortcuts: HTMLDialogElement;
@@ -135,27 +135,30 @@
   function invalidate() {
     revision++;
     prepared = "";
-    copied = false;
+    copied = null;
     comparing = false;
     if (job) void cancelExport().catch(() => {});
   }
 
-  async function prepare(action: "copy" | "compare") {
+  async function prepare(action: "copy" | "combine" | "compare") {
     if (action === "compare" && comparing) {
       comparing = false;
       return;
     }
-    if (!active || !info || loading || job || picking || phase !== "idle") return;
-    const cut = active;
+    if (!info || loading || job || picking || phase !== "idle") return;
+    const combine = action === "combine";
+    const cuts = combine ? orderedCuts : active ? [active] : [];
+    if (cuts.length < (combine ? 2 : 1)) return;
+    const cut = cuts[0];
     const version = revision;
     error = "";
     job = action;
     fraction = 0;
     try {
       const file =
-        prepared ||
+        (!combine && prepared) ||
         (await prepareClip(info.path, {
-          sections: [{ start: cut.start, end: cut.end, number: cut.number }],
+          sections: cuts.map(({ start, end, number }) => ({ start, end, number })),
           mode:
             mode === "original"
               ? { kind: "original" }
@@ -164,10 +167,10 @@
           outDir: "",
         }));
       if (revision !== version) return;
-      prepared = file;
-      if (action === "copy") {
+      if (!combine) prepared = file;
+      if (action !== "compare") {
         await copyToClipboard([file]);
-        if (revision === version) copied = true;
+        if (revision === version) copied = action;
       } else {
         player?.pause();
         player?.seek(currentTime >= cut.start && currentTime < cut.end ? currentTime : cut.start);
@@ -175,8 +178,8 @@
       }
     } catch (e) {
       if (revision === version && String(e) !== "Cancelled.") {
-        prepared = "";
-        copied = false;
+        if (!combine) prepared = "";
+        copied = null;
         error = String(e);
       }
     } finally {
@@ -312,7 +315,7 @@
         picking = false;
       }
     }
-    if (settings.copyToClipboard) copied = false;
+    if (settings.copyToClipboard) copied = null;
     retrying = outDir !== undefined;
     if (!retrying) {
       lastRun = { sections: ordered, outDir: dir };

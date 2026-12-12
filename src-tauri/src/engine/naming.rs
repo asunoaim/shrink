@@ -3,7 +3,10 @@
 use std::path::{Path, PathBuf};
 
 pub fn output_path(dir: &Path, stem: &str, clip_number: usize, ext: &str, exists: &dyn Fn(&Path) -> bool) -> PathBuf {
-    let base = format!("{stem} - clip {clip_number}");
+    unique_path(dir, &format!("{stem} - clip {clip_number}"), ext, exists)
+}
+
+pub(super) fn unique_path(dir: &Path, base: &str, ext: &str, exists: &dyn Fn(&Path) -> bool) -> PathBuf {
     let mut candidate = dir.join(format!("{base}.{ext}"));
     let mut n = 2;
     while exists(&candidate) {

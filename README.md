@@ -26,6 +26,7 @@ Windows may show "Windows protected your PC" because the installer isn't signed 
 3. Open the output menu at the bottom left. Choose **Original quality** or **Shrink to size** and pick a size per clip.
 4. To check compression, select a highlight and click **Compare**. Drag the divider to compare the recording with the compressed video. Click **Close comparison** to return to the recording.
 5. Click **Copy** to prepare the selected highlight. Once the button says **Copied**, paste the file with Ctrl+V. Changing the cut, size, format or audio clears the status.
+   With two or more clips, click **Combine and copy** to paste one video in timeline order. Original quality can include extra footage before each cut. Shrink to size applies the limit to each clip, so the combined file can be larger.
 6. Click **Export** to save all highlights. Settings control the folder and whether Export also copies the files.
 
 Copy and Compare use temporary files. shrink removes files older than seven days the next time it starts. Use Export to keep a permanent copy.
