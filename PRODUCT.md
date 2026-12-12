@@ -10,4 +10,4 @@ Users mark one or more highlights in a recording. Each highlight becomes a separ
 Windows desktop. The editor opens at 1180 by 820 and supports windows as small as 820 by 600.
 
 ## Design brief
-The mockups explore both workflows. Their relative priority is an assumption for review.
+Prioritize quick cuts for sharing on Discord. Keep the selected highlight, target size and clipboard action visible together.

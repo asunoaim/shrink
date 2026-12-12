@@ -312,17 +312,26 @@
       grid-template-columns: 1fr 300px;
       grid-template-rows: minmax(0, 1fr) 58px 126px;
     }
-    .roll aside {
-      display: block;
+    .rail {
+      display: contents;
+    }
+    .roll .rail {
       grid-column: 2;
       grid-row: 1/4;
-      padding: 22px;
+      display: flex;
+      flex-direction: column;
       border-left: 1px solid var(--line);
+      min-height: 0;
+    }
+    .roll aside {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      flex: 1;
+      padding: 22px;
     }
     .roll footer {
-      grid-column: 2;
-      grid-row: 1/4;
-      align-self: end;
+      flex: none;
       flex-direction: column;
       align-items: stretch;
       padding-block: 20px;
@@ -347,7 +356,8 @@
       justify-content: space-between;
     }
     .roll #list {
-      max-height: calc(100dvh - 360px);
+      min-height: 0;
+      flex: 1;
       overflow: auto;
     }
     @media (max-width: 1000px) {
@@ -461,6 +471,53 @@
         min-width: 820px;
       }
     }
+    header small,
+    .clip small {
+      font-family: "Segoe UI", sans-serif;
+      font-variant-numeric: tabular-nums;
+    }
+    #limit {
+      gap: 6px;
+    }
+    .roll .clip {
+      justify-content: flex-start;
+      gap: 22px;
+    }
+    .roll .copy,
+    .roll #single {
+      display: none;
+    }
+    body:not(.roll) #upload,
+    body:not(.roll) #batch {
+      display: none;
+    }
+    #single {
+      margin-left: auto;
+      text-align: right;
+    }
+    #single small {
+      display: block;
+      margin-top: 3px;
+    }
+    #single + .export {
+      margin-left: 0;
+    }
+    @media (max-width: 1000px) {
+      body:not(.roll) footer {
+        gap: 14px;
+      }
+      body:not(.roll) footer button {
+        font-size: 13px;
+        padding-inline: 7px;
+      }
+      #single small {
+        display: none;
+      }
+      #limit {
+        font-size: 0;
+        gap: 0;
+      }
+    }
   </style>
   <header>
     <strong><img src="shrink.svg" alt="" />shrink</strong
@@ -506,31 +563,36 @@
         <div id="head"></div>
       </div>
     </section>
-    <aside>
-      <h2>Highlights</h2>
-      <div id="list"></div>
-    </aside>
-    <footer>
-      <div class="mode">
-        <button id="size">Shrink to size</button
-        ><button id="original">Original quality</button>
-      </div>
-      <label id="limit"
-        ><select aria-label="Size per clip">
-          <option>10 MB</option>
-          <option>25 MB</option>
-          <option>50 MB</option>
-          <option>100 MB</option></select
-        >per clip</label
-      >
-      <label><input type="checkbox" checked />Include audio</label>
-      <button class="export">
-        Export 3 clips
-        <svg viewBox="0 0 24 24">
-          <path d="M12 15V3m-5 5 5-5 5 5M4 14v6h16v-6" />
-        </svg>
-      </button>
-    </footer>
+    <div class="rail">
+      <aside>
+        <h2>Highlights</h2>
+        <div id="list"></div>
+      </aside>
+      <footer>
+        <div class="mode">
+          <button id="size">Shrink to size</button
+          ><button id="original">Original quality</button>
+        </div>
+        <label id="limit"
+          ><select aria-label="Size per clip">
+            <option>10 MB</option>
+            <option>25 MB</option>
+            <option>50 MB</option>
+            <option>100 MB</option></select
+          >per clip</label
+        >
+        <label><input type="checkbox" checked />Include audio</label>
+        <div id="single"></div>
+        <button class="export">
+          <span id="batch">Export 3 clips</span
+          ><span class="copy">Copy for Discord</span>
+          <svg viewBox="0 0 24 24">
+            <path id="upload" d="M12 15V3m-5 5 5-5 5 5M4 14v6h16v-6" />
+            <path class="copy" d="M8 8h12v13H8zM15 5V3H4v13h1" />
+          </svg>
+        </button>
+      </footer>
+    </div>
   </main>
   <dialog>
     <h2></h2>
@@ -590,6 +652,9 @@
       draw();
     }
     function draw() {
+      const [a, b] = clips[selected];
+      $("#single").innerHTML =
+        `Clip ${pad(selected + 1)} · ${b - a}s<small>${clock(a)} → ${clock(b)}</small>`;
       document.querySelectorAll(".region,.clip").forEach((el) => el.remove());
       clips.forEach(([a, b], i) => {
         const num = pad(i + 1);
@@ -610,7 +675,7 @@
               clock(b) +
               "<small>" +
               (b - a) +
-              ' seconds</small></div><svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>'
+              " seconds</small></div>"
             : "<span>" + num + "</span>";
           if (!rail)
             btn.style.cssText =
@@ -684,18 +749,22 @@
     $("#help").onclick = () =>
       show(
         "Try the mockup",
-        "Click the waveform to seek. Q and E select highlights. I and O adjust the selected start and end to the nearest second. Space moves the cursor over a still image. Export shows a summary.",
+        "Click the waveform to seek. Q and E select highlights. I and O adjust the selected start and end to the nearest second. Space moves the cursor over a still image. Cut copies the selected clip. Roll exports all three. Both actions show a preview here.",
       );
     $(".export").onclick = () =>
       show(
-        "Export preview",
-        "3 files · " +
+        location.hash === "#roll" ? "Export preview" : "Discord copy preview",
+        (location.hash === "#roll"
+          ? "3 files · "
+          : "Clip " + pad(selected + 1) + " · ") +
           ($("#limit").hidden
             ? "Original quality"
-            : $("select").value + " each") +
+            : $("select").value + (location.hash === "#roll" ? " each" : "")) +
           " · " +
           ($("input").checked ? "With audio" : "Muted") +
-          ". This mockup saves no files.",
+          (location.hash === "#roll"
+            ? ". This mockup saves no files."
+            : ". The app would copy this file for you to paste into Discord with Ctrl+V. This preview leaves your clipboard unchanged."),
       );
     document.onkeydown = (e) => {
       if (
