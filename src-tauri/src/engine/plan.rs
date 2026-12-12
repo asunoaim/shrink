@@ -606,7 +606,7 @@ mod tests {
         let job_cpu = jobs(&info(1, "mp4"), &req(&[(5.0, 20.0)], mode, &[0])).remove(0);
         let mut job_gpu = job_cpu.clone();
         job_gpu.clip_number = 3;
-        job_gpu.output = PathBuf::from("C:/other/clip 3.mp4");
+        job_gpu.output = PathBuf::from("other/clip 3.mp4");
         if let JobKind::Encode { hw_decode, threads, .. } = &mut job_gpu.kind {
             *hw_decode = true;
             *threads = Some(4);
