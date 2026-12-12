@@ -19,6 +19,7 @@
     onprepare,
     onstop,
     advice,
+    combinedAdvice,
     source,
     tracks,
     count,
@@ -45,6 +46,7 @@
     onprepare: (action: "copy" | "combine" | "compare") => void;
     onstop: () => void;
     advice: SizeAdvice | null;
+    combinedAdvice: SizeAdvice | null;
     source: Format;
     tracks: AudioTrack[];
     count: number;
@@ -61,12 +63,13 @@
   } = $props();
 
   const minMb = $derived(advice ? bytesToMb(advice.sliderMinBytes) : 1);
-  const maxMb = $derived(advice ? Math.max(bytesToMb(advice.sliderMaxBytes), minMb) : 100);
+  const maxMb = $derived(advice ? Math.max(bytesToMb((combinedAdvice ?? advice).sliderMaxBytes), minMb) : 100);
   const warnMb = $derived(advice ? bytesToMb(advice.warnMaxBytes) : 0);
   const pos = $derived(valueToPos(targetMb, minMb, maxMb));
   const zone = $derived(valueToPos(warnMb, minMb, maxMb));
   const inZone = $derived(mode === "shrink" && !!advice?.tooSmall && !chosenFormat);
 
+  let copyOptions = $state<HTMLDivElement>();
   let options = $state<HTMLDivElement>();
   const percent = $derived(Math.floor(fraction * 100));
   let editing = $state(false);
@@ -180,7 +183,7 @@
                 step="1"
                 value={Math.round(pos * 1000)}
                 oninput={onSlide}
-                aria-label="Target size per clip"
+                aria-label="Target size per file"
               />
             </div>
             {#if editing}
@@ -197,7 +200,7 @@
               />
             {:else}
               <button class="val" class:warn={inZone} onclick={startEdit} title="Click to type a size">
-                {showMb(targetMb)} MB<small>{count > 1 ? "each" : ""}</small>
+                {showMb(targetMb)} MB<small>{count > 1 ? "per file" : ""}</small>
               </button>
             {/if}
           </div>
@@ -242,6 +245,8 @@
       <span class="grow"></span>
       {#if job}
         <button class="btn ghost small" onclick={onstop}>Cancel</button>
+      {:else if copied === "combine"}
+        <span class="summary" role="status">Copied {count} clips as one video</span>
       {:else if active}
         <span class="summary">Clip {active.number} · {(active.end - active.start).toFixed(1)}s</span>
       {:else}
@@ -250,34 +255,55 @@
       <button class="btn ghost" disabled={!count || !!job} onclick={onexport}>
         {count > 1 ? "Export " + count + " clips" : "Export"}
       </button>
-      {#if count > 1}
+      <div class="copy-group" class:split={count > 1}>
         <button
-          class="btn ghost"
-          disabled={!!job}
-          onclick={() => onprepare("combine")}
-          title={`Copy all ${count} clips as one video in timeline order${mode === "shrink" ? " (size per clip)" : ""}`}
+          class="btn copy"
+          class:working={job === "copy" || job === "combine"}
+          disabled={!active || !!job}
+          onclick={() => onprepare("copy")}
+          title="Copy the selected clip"
         >
-          {job === "combine" ? "Combining " + percent + "%" : copied === "combine" ? "Combined and copied" : "Combine and copy"}
+          {#if job === "copy" || job === "combine"}
+            {job === "copy" && mode === "original" ? "Preparing" : percent + "%"}
+            {#if mode === "shrink"}<progress value={fraction} max="1" aria-label="Compression"></progress>{/if}
+          {:else}
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              {#if copied === "copy"}<path d="m4 12 5 5L20 6" />{:else}<rect x="8" y="8" width="13" height="13" rx="2" /><path
+                  d="M15 5V3H3v12h2"
+                />{/if}
+            </svg>{copied === "copy" ? "Copied" : "Copy"}
+          {/if}
         </button>
-      {/if}
-      <button
-        class="btn copy"
-        class:working={job === "copy"}
-        disabled={!active || !!job}
-        onclick={() => onprepare("copy")}
-        title="Copy the selected clip"
-      >
-        {#if job === "copy"}
-          {mode === "original" ? "Preparing" : percent + "%"}
-          {#if mode === "shrink"}<progress value={fraction} max="1" aria-label="Compression"></progress>{/if}
-        {:else}
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            {#if copied === "copy"}<path d="m4 12 5 5L20 6" />{:else}<rect x="8" y="8" width="13" height="13" rx="2" /><path
-                d="M15 5V3H3v12h2"
-              />{/if}
-          </svg>{copied === "copy" ? "Copied" : "Copy"}
+        {#if count > 1}
+          <button
+            class="btn more"
+            disabled={!!job}
+            aria-label="More copy options"
+            title="More copy options"
+            popovertarget="copy-options"
+          >
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="m4 6 4 4 4-4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
+          <div id="copy-options" popover="auto" bind:this={copyOptions}>
+            <button
+              class="combine"
+              disabled={!!job}
+              onclick={() => {
+                copyOptions?.hidePopover();
+                onprepare("combine");
+              }}
+            >
+              <b>Combine and copy</b>
+              <span>{count} clips in one video{mode === "shrink" ? ` · ${showMb(targetMb)} MB total` : ""}</span>
+              {#if mode === "shrink" && combinedAdvice?.tooSmall && !chosenFormat}
+                <span class="warning">Fast movement may look blocky.</span>
+              {/if}
+            </button>
+          </div>
         {/if}
-      </button>
+      </div>
     </div>
 
     {#if mode === "shrink" && chosenFormat}
@@ -423,6 +449,52 @@
     align-items: center;
     justify-content: center;
     gap: var(--s2);
+  }
+  .copy-group {
+    display: flex;
+  }
+  .split .copy {
+    border-radius: var(--r-sm) 0 0 var(--r-sm);
+  }
+  .more {
+    anchor-name: --copy-options;
+    display: grid;
+    place-items: center;
+    width: 36px; /* geometry */
+    padding: 0;
+    border-radius: 0 var(--r-sm) var(--r-sm) 0;
+    border-left: 1px solid var(--line);
+  }
+  #copy-options {
+    position: fixed;
+    position-anchor: --copy-options;
+    inset: auto anchor(right) calc(anchor(top) + var(--s2)) auto;
+    margin: 0;
+    padding: var(--s1);
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    box-shadow: var(--shadow);
+  }
+  .combine {
+    display: grid;
+    gap: var(--s1);
+    padding: var(--s3);
+    text-align: left;
+    background: transparent;
+    border: none;
+    border-radius: var(--r-sm);
+    color: var(--text);
+  }
+  .combine:hover, .combine:focus-visible {
+    background: var(--panel-2);
+  }
+  .combine span {
+    color: var(--muted-hi);
+    font-size: var(--t-sm);
+  }
+  .combine .warning {
+    color: var(--warn);
   }
   .copy {
     position: relative;
