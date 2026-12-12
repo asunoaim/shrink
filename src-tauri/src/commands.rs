@@ -225,9 +225,58 @@ pub async fn start_export(
     Ok(jobs)
 }
 
+/// Render a single highlight with the same planner and size checks as Export.
+/// The editor checks that the cut still matches before updating the clipboard.
+#[tauri::command]
+pub async fn prepare_clip(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path: PathBuf,
+    mut request: ExportRequest,
+) -> Result<PathBuf> {
+    if request.sections.len() != 1 {
+        return Err(EngineError::InvalidRequest("select one highlight".into()));
+    }
+    let ((job, tools), cancel) = state.begin_export(|| {
+        let tools = state.tools()?;
+        let mut info = state.clip_if(&path)?;
+        if matches!(request.mode, plan::Mode::Original) {
+            info.keyframes = state.ensure_keyframes(&tools, &path)?;
+        }
+        request.out_dir = clip_cache(&app)?;
+        std::fs::create_dir_all(&request.out_dir)?;
+        let mut jobs = plan::plan(&info, &request, state.encoder(&tools), &|p| p.exists())?;
+        Ok((jobs.remove(0), tools))
+    })?;
+    let result = runner::run_job(&tools, &job, &cancel, &mut |fraction| {
+        let _ = app.emit("clip-progress", fraction);
+    });
+    state.exporting.store(false, std::sync::atomic::Ordering::SeqCst);
+    let output = result?;
+    allow(&app, &output)?;
+    Ok(output)
+}
+
+fn clip_cache(app: &AppHandle) -> Result<PathBuf> {
+    Ok(app.path().app_cache_dir().map_err(|e| EngineError::InvalidRequest(e.to_string()))?.join("prepared-clips"))
+}
+
+// Clipboard entries refer to files. Keep recent copies available after exit.
+fn expire_clips(dir: &Path) {
+    let Ok(files) = std::fs::read_dir(dir) else { return };
+    for file in files.flatten() {
+        let Ok(meta) = file.metadata() else { continue };
+        let Ok(modified) = meta.modified() else { continue };
+        if meta.is_file() && modified.elapsed().is_ok_and(|age| age.as_secs() > 7 * 86400) {
+            let _ = std::fs::remove_file(file.path());
+        }
+    }
+}
+
 /// Find ffmpeg and test the graphics-card encoders while the window opens,
 /// so the first clip doesn't wait for it.
 pub fn warm_up(app: &AppHandle) {
+    if let Ok(dir) = clip_cache(app) { expire_clips(&dir); }
     let state = app.state::<AppState>();
     if let Ok(tools) = state.tools() {
         state.encoder(&tools);

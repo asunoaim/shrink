@@ -21,6 +21,7 @@ pub fn run() {
             commands::clip_keyframes,
             commands::clip_thumbs,
             commands::size_advice,
+            commands::prepare_clip,
             commands::start_export,
             commands::cancel_export,
             commands::make_proxy,
