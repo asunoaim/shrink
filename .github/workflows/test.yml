@@ -1,0 +1,26 @@
+name: Windows tests
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+      - run: npm run build
+      - run: pwsh -File scripts/fetch-ffmpeg.ps1
+      - run: |
+          $env:SHRINK_FFMPEG_DIR = (Resolve-Path src-tauri/ffmpeg).Path
+          $env:PATH = "$env:SHRINK_FFMPEG_DIR;$env:PATH"
+          cargo test --manifest-path src-tauri/Cargo.toml --locked

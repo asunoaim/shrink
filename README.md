@@ -9,9 +9,9 @@ A small Windows app for gameplay clips. Mark your highlights, then either
 
 It uses your graphics card to encode (NVIDIA, AMD or Intel) and falls back to the CPU.
 
-![shrink with three highlights marked in Shrink mode, warning that the target is tight](docs/screenshot.png)
+![shrink with three highlights and the second clip selected](docs/screenshot.png)
 
-<sub>Screenshot footage: [Xonotic 0.8.2 gameplay](https://commons.wikimedia.org/wiki/File:Xonotic_0-8-2_gameplay.webm) by Drummyfish and the Xonotic developers, GPLv3.</sub>
+<sub>The editor screenshot uses a sample recording made from a generated rally image.</sub>
 
 ## Download
 
@@ -23,8 +23,13 @@ Windows may show "Windows protected your PC" because the installer isn't signed 
 
 1. Drop a clip on the window, or right-click a video → **Show more options → Open in shrink**.
 2. Drag across the timeline to mark a highlight, or press **I** (start) and **O** (end). Mark as many as you like; each one becomes its own file.
-3. Pick **Original quality** or **Shrink to size**, set the size, and press **Export**. The files land in the folder you choose and are copied to the clipboard (unless you turned that off in settings), so Ctrl+V in Discord just works.
-4. **⚙** in the top bar: where clips are saved, clipboard on/off, and what a clip starts with (audio, mode, size).
+3. Open the output menu at the bottom left. Choose **Original quality** or **Shrink to size** and pick a size per clip.
+4. To check compression, select a highlight and click **Compare**. Drag the divider to compare the recording with the compressed video. Click **Close comparison** to return to the recording.
+5. Click **Copy** to prepare the selected highlight. Once the button says **Copied**, paste the file with Ctrl+V. Changing the cut, size, format or audio clears the status.
+6. Click **Export** to save all highlights. Settings control the folder and whether Export also copies the files.
+
+Copy and Compare use temporary files. shrink removes files older than seven days the next time it starts. Use Export to keep a permanent copy.
+
 
 | Key | Action |
 |---|---|

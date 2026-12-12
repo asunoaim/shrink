@@ -1,0 +1,1364 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>shrink / Cut and Roll</title>
+  <link rel="icon" href="shrink.svg" />
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font:
+        14px "Segoe UI",
+        sans-serif;
+      --bg: #111417;
+      --ink: #f1f5f7;
+      --muted: #9daab3;
+      --line: #292f34;
+      --well: #242b30;
+      --accent: #82e6cf;
+      --active: #82e6cf;
+      --paper: #191f24;
+      color-scheme: dark;
+    }
+    body.roll {
+      --bg: #f6f8f9;
+      --ink: #122b30;
+      --muted: #526570;
+      --line: #d7e0e3;
+      --well: #e3eeef;
+      --active: #006955;
+      --paper: #edf2f4;
+      color-scheme: light;
+    }
+    header,
+    footer,
+    .row,
+    button,
+    .tools,
+    label,
+    a {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    header,
+    footer,
+    .tools,
+    .timeline {
+      padding-inline: 28px;
+    }
+    header {
+      height: 60px;
+      display: grid;
+      grid-template-columns: 1fr auto 1fr;
+      border-bottom: 1px solid var(--line);
+      gap: 16px;
+    }
+    strong {
+      font: 700 22px "Segoe UI";
+      letter-spacing: -0.04em;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+    strong img {
+      width: 24px;
+    }
+    .file {
+      font-size: 14px;
+      font-weight: 600;
+    }
+    small,
+    time,
+    kbd,
+    .num {
+      font:
+        13px Consolas,
+        "Cascadia Mono",
+        "Courier New",
+        monospace;
+      font-variant-numeric: tabular-nums;
+    }
+    small,
+    .quiet {
+      color: var(--muted);
+    }
+    button,
+    a,
+    select {
+      font: 600 14px "Segoe UI";
+      color: inherit;
+      border: 1px solid transparent;
+      background: none;
+      border-radius: 8px;
+      height: 34px;
+      padding: 0 10px;
+      text-decoration: none;
+      cursor: pointer;
+      justify-content: center;
+    }
+    button:hover,
+    a:hover,
+    select:hover {
+      background: var(--well);
+    }
+    button:focus-visible,
+    a:focus-visible,
+    select:focus-visible {
+      outline: 2px solid var(--active);
+    }
+    select,
+    .border {
+      border-color: var(--line);
+    }
+    a {
+      margin-left: auto;
+      color: var(--muted);
+      font-size: 13px;
+    }
+    svg {
+      width: 18px;
+      height: 18px;
+      stroke: currentColor;
+      fill: none;
+      stroke-width: 1.75;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+    main {
+      display: grid;
+      grid-template-rows: minmax(0, 1fr) 64px 108px 80px;
+      height: calc(100dvh - 60px);
+      min-height: 540px;
+    }
+    .stage {
+      display: grid;
+      place-items: center;
+      min-height: 0;
+      background: var(--bg);
+      container-type: size;
+    }
+    .frame {
+      position: relative;
+      overflow: hidden;
+      isolation: isolate;
+      width: min(100cqw, 177.68cqh);
+      max-height: 100%;
+      aspect-ratio: 16/9;
+      object-fit: contain;
+      border-radius: 9px;
+    }
+    .tools {
+      display: grid;
+      grid-template-columns: 1fr auto 1fr;
+    }
+    .tools .row:last-child {
+      justify-self: end;
+    }
+    .tools button {
+      padding: 0 7px;
+    }
+    .tools .row {
+      gap: 4px;
+    }
+    time {
+      font-size: 14px;
+    }
+    kbd {
+      padding: 2px 6px;
+      border-radius: 3px;
+      background: var(--well);
+      color: var(--muted);
+    }
+    .play svg {
+      fill: currentColor;
+      width: 23px;
+      height: 23px;
+    }
+    .timeline {
+      position: relative;
+      user-select: none;
+      cursor: crosshair;
+    }
+    .scale span {
+      position: absolute;
+      transform: translateX(-50%);
+    }
+    .scale span:first-child {
+      transform: none;
+    }
+    .scale span:last-child {
+      transform: translateX(-100%);
+    }
+    .scale {
+      position: relative;
+      height: 27px;
+      display: flex;
+      justify-content: space-between;
+      color: var(--muted);
+      font:
+        12px Consolas,
+        "Cascadia Mono",
+        "Courier New",
+        monospace;
+    }
+    .track {
+      height: 60px;
+      position: relative;
+      background: var(--paper);
+      border-radius: 4px;
+    }
+    .track svg {
+      width: 100%;
+      height: 100%;
+      stroke: none;
+    }
+    .region {
+      position: absolute;
+      inset-block: 0;
+      height: 100%;
+      padding: 0;
+      background: #94a9bb1a;
+      border: 1px solid #79909e;
+      border-radius: 6px;
+      justify-content: flex-start;
+      align-items: start;
+    }
+    .region:hover {
+      background: #94a9bb40;
+    }
+    .region span {
+      font: 600 12px "Segoe UI";
+      margin: 0 6px;
+      color: #c2d0d9;
+    }
+    .region[aria-pressed="true"] {
+      border: 2px solid var(--accent);
+      border-inline-width: 7px;
+      background: #58d4b52b;
+    }
+    .region[aria-pressed="true"] span {
+      color: var(--accent);
+    }
+    .region[aria-pressed="true"]:before,
+    .region[aria-pressed="true"]:after {
+      content: "";
+      position: absolute;
+      top: calc(50% - 6px);
+      width: 2px;
+      height: 12px;
+      border-radius: 2px;
+      background: #14332b;
+    }
+    .region:before {
+      left: -4.5px;
+    }
+    .region:after {
+      right: -4.5px;
+    }
+    #head {
+      position: absolute;
+      z-index: 2;
+      top: -9px;
+      bottom: -6px;
+      background: var(--ink);
+      width: 2px;
+      pointer-events: none;
+    }
+    #head:before {
+      content: "";
+      position: absolute;
+      left: -5px;
+      border-top: 8px solid var(--ink);
+      border-inline: 6px solid transparent;
+    }
+    footer {
+      border-top: 1px solid var(--line);
+      gap: 18px;
+    }
+    select {
+      background: var(--bg);
+    }
+    input {
+      accent-color: var(--accent);
+      width: 16px;
+      height: 16px;
+    }
+
+    .actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      position: relative;
+    }
+    .actions button {
+      height: 42px;
+      padding-inline: 16px;
+      gap: 8px;
+      white-space: nowrap;
+    }
+    .export {
+      border-color: var(--line);
+    }
+
+    .copy-action {
+      position: relative;
+      display: flex;
+    }
+    .roll .copy-action {
+      flex: 1;
+    }
+    #copy span {
+      display: grid;
+    }
+    #copy span::after {
+      content: "Copied";
+      visibility: hidden;
+    }
+    #copy span::after,
+    #copy b {
+      grid-area: 1/1;
+      font-weight: inherit;
+    }
+    #copy:not(.copied) .checkmark,
+    #copy.copied .sheets {
+      display: none;
+    }
+    #copy[aria-busy="true"] {
+      background: var(--well);
+      color: var(--ink);
+    }
+    #copy[aria-busy="true"] > * {
+      visibility: hidden;
+    }
+    #copy[aria-busy="true"]::before {
+      content: attr(data-percent);
+      position: absolute;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      padding-bottom: 4px;
+      font-variant-numeric: tabular-nums;
+    }
+    #copyProgress {
+      position: absolute;
+      bottom: 5px;
+      left: 8px;
+      width: calc(100% - 16px);
+      height: 3px;
+      appearance: none;
+      border: 0;
+      border-radius: 3px;
+      overflow: hidden;
+      background: var(--line);
+      pointer-events: none;
+    }
+    #copyProgress::-webkit-progress-bar {
+      background: var(--line);
+    }
+    #copyProgress::-webkit-progress-value {
+      background: var(--active);
+      border-radius: 3px;
+    }
+    #copyProgress::-moz-progress-bar {
+      background: var(--active);
+    }
+    #notice.pending {
+      clip-path: inset(50%);
+      height: 1px;
+      width: 1px;
+      overflow: hidden;
+      padding: 0;
+    }
+    #copy {
+      background: var(--accent);
+      color: #102622;
+    }
+    #copy:hover:not([aria-busy]) {
+      background: #a0f1df;
+    }
+    #copy[aria-disabled="true"] {
+      cursor: progress;
+    }
+    #notice {
+      position: absolute;
+      bottom: 16px;
+      left: 50%;
+      transform: translateX(-50%);
+      pointer-events: none;
+      right: 0;
+      z-index: 4;
+      width: max-content;
+      max-width: calc(100% - 24px);
+      background: var(--ink);
+      color: var(--bg);
+      border-radius: 8px;
+      padding: 10px 14px;
+      font-size: 13px;
+      box-shadow: 0 3px 14px #0002;
+    }
+    #notice:empty {
+      display: none;
+    }
+    .roll .actions button {
+      flex: 1;
+      padding-inline: 8px;
+    }
+    .roll .export svg {
+      display: none;
+    }
+    @media (max-width: 1000px) {
+      .actions button {
+        font-size: 13px;
+      }
+      .actions .export svg {
+        display: none;
+      }
+    }
+    @media (max-width: 930px) {
+      body:not(.roll) #copy svg {
+        display: none;
+      }
+    }
+    aside {
+      display: none;
+    }
+    .roll main {
+      grid-template-columns: 1fr 300px;
+      grid-template-rows: minmax(0, 1fr) 58px 126px;
+    }
+    .rail {
+      display: contents;
+    }
+    .roll .rail {
+      grid-column: 2;
+      grid-row: 1/4;
+      display: flex;
+      flex-direction: column;
+      border-left: 1px solid var(--line);
+      min-height: 0;
+    }
+    .roll aside {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      flex: 1;
+      padding: 22px;
+    }
+    .roll footer {
+      flex: none;
+      flex-direction: column;
+      align-items: stretch;
+      padding-block: 20px;
+      gap: 14px;
+    }
+    .roll #copy:not([aria-busy]) {
+      background: var(--ink);
+      color: var(--bg);
+    }
+    .roll .tools {
+      display: flex;
+      justify-content: space-between;
+    }
+    .roll #list {
+      min-height: 0;
+      flex: 1;
+      overflow: auto;
+    }
+    @media (max-width: 1000px) {
+      .roll .scale span:nth-child(even) {
+        display: none;
+      }
+    }
+    h2 {
+      font-size: 19px;
+      margin: 0 0 14px;
+    }
+    .clip {
+      width: 100%;
+      border-radius: 0;
+      border-bottom: 1px solid var(--line);
+      height: 68px;
+      justify-content: space-between;
+      padding-inline: 8px;
+    }
+    .clip[aria-pressed="true"] {
+      box-shadow: inset 3px 0 var(--active);
+      background: var(--well);
+    }
+    .clip b {
+      color: var(--active);
+      font:
+        700 17px Consolas,
+        "Cascadia Mono",
+        "Courier New",
+        monospace;
+    }
+    .clip small {
+      display: block;
+      text-align: left;
+      margin-top: 3px;
+    }
+    .roll .track {
+      background: #292c30;
+    }
+
+    .roll #head {
+      background: white;
+    }
+    .roll #head:before {
+      border-top-color: #006955;
+    }
+    .roll .timeline {
+      border-top: 1px solid var(--line);
+      padding-top: 12px;
+    }
+    dialog {
+      background: var(--bg);
+      color: inherit;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      max-width: 380px;
+      padding: 24px;
+    }
+    dialog::backdrop {
+      background: #0009;
+    }
+    dialog button {
+      margin-left: auto;
+    }
+    [hidden] {
+      display: none !important;
+    }
+    @media (max-height: 700px) {
+      .clip {
+        height: 52px;
+      }
+      .roll aside {
+        padding-top: 12px;
+      }
+      .roll footer {
+        padding-block: 14px;
+        gap: 10px;
+      }
+    }
+    @media (max-width: 1000px) {
+      header,
+      footer,
+      .tools,
+      .timeline {
+        padding-inline: 12px;
+        gap: 8px;
+      }
+      .roll main {
+        grid-template-columns: 1fr 260px;
+      }
+      .roll aside {
+        padding-inline: 12px;
+      }
+      header small,
+      .roll .total,
+      .roll .volume {
+        display: none;
+      }
+      .export {
+        padding-inline: 12px;
+      }
+      .tools button {
+        padding: 0 4px;
+      }
+    }
+    @media (max-width: 819px) {
+      body {
+        min-width: 820px;
+      }
+    }
+    header small,
+    .clip small {
+      font-family: "Segoe UI", sans-serif;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .roll .clip {
+      justify-content: flex-start;
+      gap: 22px;
+    }
+    .roll .one,
+    .roll #single {
+      display: none;
+    }
+
+    body:not(.roll) .each,
+    body:not(.roll) #batch {
+      display: none;
+    }
+    #single {
+      margin-left: auto;
+      text-align: right;
+    }
+    #single small {
+      display: block;
+      margin-top: 3px;
+    }
+
+    @media (max-width: 1000px) {
+      body:not(.roll) footer {
+        gap: 14px;
+      }
+      body:not(.roll) footer button {
+        font-size: 13px;
+        padding-inline: 7px;
+      }
+      #single small {
+        display: none;
+      }
+    }
+
+    .filename,
+    nav {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+    nav {
+      justify-self: end;
+      gap: 6px;
+    }
+    nav button {
+      color: var(--muted);
+      padding: 0 7px;
+    }
+    nav svg {
+      width: 20px;
+      height: 20px;
+    }
+    nav a {
+      font-weight: 500;
+      color: var(--ink);
+      background: var(--well);
+      height: 30px;
+    }
+    #limit {
+      gap: 10px;
+      color: var(--muted);
+    }
+    select {
+      color: var(--ink);
+      height: 38px;
+      min-width: 106px;
+      field-sizing: content;
+    }
+    .sound {
+      cursor: pointer;
+      gap: 8px;
+    }
+    .sound input {
+      appearance: none;
+      cursor: pointer;
+      margin: 0;
+      width: 30px;
+      height: 18px;
+      border-radius: 12px;
+      background: #70818b;
+      display: grid;
+      align-items: center;
+      padding: 3px;
+    }
+    .sound input:before {
+      content: "";
+      width: 12px;
+      height: 12px;
+      background: white;
+      border-radius: 50%;
+    }
+    .sound input:checked {
+      background: var(--active);
+    }
+    .sound input:checked:before {
+      justify-self: end;
+      background: var(--bg);
+    }
+    .roll strong img {
+      filter: brightness(0.46);
+    }
+    body:not(.roll) header {
+      border-bottom: 0;
+    }
+    #limit:has(option:last-child:checked) .each {
+      display: none;
+    }
+    .roll .target {
+      display: none;
+    }
+    .roll select {
+      min-width: 0;
+    }
+    .roll .stage {
+      padding: 14px 14px 0;
+    }
+    #single {
+      font-weight: 600;
+    }
+    #single small {
+      font-weight: 400;
+      font-size: 12px;
+    }
+    .tools .row:nth-child(2) {
+      gap: 12px;
+    }
+    .tools .play {
+      background: var(--ink);
+      color: var(--bg);
+      height: 36px;
+      width: 36px;
+      border-radius: 50%;
+    }
+    .play svg {
+      width: 19px;
+      height: 19px;
+    }
+    .tools .play:hover {
+      background: var(--muted);
+    }
+    .tools .row:last-child button {
+      gap: 7px;
+      font-size: 13px;
+      font-weight: 500;
+    }
+    @media (max-width: 1000px) {
+      .filename small {
+        display: none;
+      }
+      .tools .row:nth-child(2) {
+        gap: 4px;
+      }
+    }
+
+    .frame img,
+    .frame canvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+    .frame canvas,
+    .frame input,
+    .split,
+    .tag {
+      position: absolute;
+    }
+    .frame canvas {
+      inset: 0;
+      clip-path: inset(0 0 0 var(--split));
+    }
+    .frame input {
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      opacity: 0;
+      cursor: ew-resize;
+      z-index: 3;
+    }
+    .frame:has(:focus-visible) {
+      outline: 2px solid var(--active);
+      outline-offset: 3px;
+    }
+    .split {
+      left: var(--split);
+      top: 0;
+      bottom: 0;
+      background: white;
+      width: 2px;
+      box-shadow: 0 0 2px #111;
+    }
+    .split svg {
+      position: absolute;
+      top: 50%;
+      left: 1px;
+      transform: translate(-50%, -50%);
+      background: white;
+      color: #101619;
+      border-radius: 50%;
+      width: 32px;
+      height: 32px;
+      padding: 5px;
+    }
+    .tag {
+      top: 12px;
+      background: #101519ed;
+      color: white;
+      line-height: 26px;
+      padding: 0 10px;
+      border-radius: 5px;
+      font-size: 13px;
+      font-weight: 500;
+      pointer-events: none;
+    }
+    .source {
+      left: 12px;
+    }
+    .result {
+      right: 12px;
+    }
+    #compare {
+      border: 1px solid var(--line);
+      font-size: 13px;
+      gap: 7px;
+      white-space: nowrap;
+    }
+    #compare[aria-pressed="true"] {
+      color: var(--active);
+      background: var(--well);
+    }
+    #compare:disabled {
+      color: var(--muted);
+      cursor: default;
+    }
+    #quality {
+      font-size: 13px;
+      color: var(--muted);
+      line-height: 18px;
+    }
+    #quality b {
+      display: block;
+      color: var(--ink);
+      font-weight: 500;
+    }
+    #quality[data-warn="true"] b {
+      color: #ffcb86;
+    }
+    .roll #quality[data-warn="true"] b {
+      color: #904200;
+    }
+    .roll #quality {
+      order: -1;
+    }
+    .roll #compare {
+      order: -2;
+    }
+    #clipboard {
+      margin: 0;
+    }
+    dialog label {
+      margin-bottom: 20px;
+    }
+    @media (max-width: 1060px) {
+      body:not(.roll) .target {
+        display: none;
+      }
+      body:not(.roll) footer {
+        gap: 10px;
+        padding-inline: 12px;
+      }
+      body:not(.roll) #limit select {
+        min-width: 0;
+        padding: 0 3px;
+      }
+      body:not(.roll) .sound {
+        font-size: 13px;
+      }
+      body:not(.roll) #single small {
+        display: none;
+      }
+    }
+    @media (max-width: 930px) {
+      body:not(.roll) #single {
+        font-size: 13px;
+      }
+
+      body:not(.roll) #compare svg {
+        display: none;
+      }
+      body:not(.roll) #quality {
+        font-size: 12px;
+      }
+    }
+  </style>
+  <header>
+    <strong><img src="shrink.svg" alt="" />shrink</strong>
+    <div class="filename">
+      <span class="file">Alpine Rally.mp4</span
+      ><small>1440p · 60 fps · 284 MB</small>
+    </div>
+    <nav>
+      <button
+        id="help"
+        title="Keyboard shortcuts"
+        aria-label="Keyboard shortcuts"
+      >
+        <svg viewBox="0 0 24 24">
+          <rect x="2" y="5" width="20" height="14" rx="3" />
+          <path
+            d="M6 9h.1m3.9 0h.1m3.9 0h.1m3.9 0h.1M6 12h.1m3.9 0h.1m3.9 0h.1m3.9 0h.1M9 15h6"
+          />
+        </svg></button
+      ><a id="swap"></a>
+    </nav>
+  </header>
+  <main>
+    <section class="stage">
+      <div class="frame" style="--split: 50%">
+        <img
+          id="source"
+          src="rally.webp"
+          alt="A rally car drifting on a mountain road"
+        />
+        <div role="status" id="notice"></div>
+        <div id="comparison" hidden>
+          <canvas aria-hidden="true"></canvas>
+          <div class="split">
+            <svg viewBox="0 0 24 24">
+              <path d="M8 8l-4 4 4 4m8-8 4 4-4 4" />
+            </svg>
+          </div>
+          <span class="tag source">Original</span
+          ><span class="tag result"></span>
+          <input
+            id="divider"
+            type="range"
+            min="0"
+            max="100"
+            value="50"
+            aria-label="Original shown on the left, in percent"
+          />
+        </div>
+      </div>
+    </section>
+    <div class="tools">
+      <div class="row">
+        <time></time><small class="total"> / 02:00.0</small>
+      </div>
+      <div class="row">
+        <button id="prev" aria-label="Previous highlight">
+          <svg viewBox="0 0 24 24"><path d="M5 5v14m14 0L9 12l10-7z" /></svg>
+        </button>
+        <button class="play" id="play" aria-label="Play simulation">
+          <svg viewBox="0 0 24 24"><path d="M6 4v16l13-8z" /></svg>
+        </button>
+        <button id="next" aria-label="Next highlight">
+          <svg viewBox="0 0 24 24"><path d="M19 5v14M5 19l10-7L5 5z" /></svg>
+        </button>
+      </div>
+      <div class="row">
+        <button id="start" aria-label="Mark start">
+          <kbd>I</kbd><span class="caption">In</span></button
+        ><button id="end" aria-label="Mark end">
+          <kbd>O</kbd><span class="caption">Out</span>
+        </button>
+      </div>
+    </div>
+    <section class="timeline" aria-label="Highlight timeline">
+      <div class="scale"></div>
+      <div class="track">
+        <svg
+          viewBox="0 0 1200 70"
+          preserveAspectRatio="none"
+          aria-hidden="true"
+        ></svg>
+        <div id="head"></div>
+      </div>
+    </section>
+    <div class="rail">
+      <aside>
+        <h2>Highlights</h2>
+        <div id="list"></div>
+      </aside>
+      <footer>
+        <label id="limit"
+          ><span class="target">Output</span>
+          <select aria-label="Output quality or size per clip">
+            <option>10 MB</option>
+            <option>25 MB</option>
+            <option>50 MB</option>
+            <option>100 MB</option>
+            <option>Original quality</option></select
+          ><span class="each">per clip</span></label
+        >
+        <label class="sound"
+          ><input
+            id="audio"
+            type="checkbox"
+            checked
+            aria-label="Include audio"
+          />Audio</label
+        >
+        <button id="compare" aria-pressed="false" aria-controls="comparison">
+          <svg viewBox="0 0 24 24">
+            <path d="M12 2v20M8 5H3v14h5m8-14h5v14h-5" /></svg
+          >Compare
+        </button>
+        <div id="quality" aria-live="polite"></div>
+        <div id="single"></div>
+        <div class="actions">
+          <button class="export">
+            <span id="batch">Export 3 clips</span
+            ><span class="one">Export</span>
+            <svg viewBox="0 0 24 24">
+              <path id="upload" d="M12 15V3m-5 5 5-5 5 5M4 14v6h16v-6" />
+            </svg>
+          </button>
+          <div class="copy-action">
+            <button
+              id="copy"
+              aria-label="Copy"
+              title="Prepare the selected clip for pasting"
+            >
+              <svg viewBox="0 0 24 24">
+                <path class="checkmark" d="m4 12 5 5L20 6" />
+                <g class="sheets">
+                  <rect x="8" y="8" width="13" height="13" rx="2" />
+                  <path d="M15 5V3H3v12h2" />
+                </g></svg
+              ><span><b>Copy</b></span></button
+            ><progress
+              hidden
+              id="copyProgress"
+              aria-label="Compressing clip for clipboard"
+              max="100"
+              value="0"
+            ></progress>
+          </div>
+        </div>
+      </footer>
+    </div>
+  </main>
+  <dialog>
+    <h2></h2>
+    <p></p>
+    <label id="copyOption" hidden
+      ><input type="checkbox" id="clipboard" />Copy to clipboard after
+      export</label
+    >
+    <form method="dialog"><button class="border">Close</button></form>
+  </dialog>
+  <script>
+    const $ = (s) => document.querySelector(s),
+      track = $(".track"),
+      dialog = $("dialog");
+    const clips = [
+      [9, 21],
+      [43, 61],
+      [84, 99],
+    ];
+    let selected = 1,
+      pos = 52.4,
+      timer;
+    function layout() {
+      const light = location.hash === "#roll";
+      document.body.classList.toggle("roll", light);
+      $("#swap").href = light ? "#cut" : "#roll";
+      $("#swap").textContent = light ? "View Cut" : "View Roll";
+    }
+    layout();
+    window.onhashchange = layout;
+    const pad = (n) => String(n).padStart(2, "0");
+    function clock(t) {
+      return pad(Math.floor(t / 60)) + ":" + pad(Math.floor(t % 60));
+    }
+    for (let t = 0; t <= 120; t += 20)
+      $(".scale").innerHTML +=
+        `<span style="left:${t / 1.2}%">${clock(t)}</span>`;
+    let wave = "";
+    for (let x = 0; x < 1200; x += 5) {
+      const h =
+        2 +
+        17 *
+          Math.abs(
+            Math.sin(x * 0.024) * Math.cos(x * 0.004) +
+              0.15 * Math.sin(x * 0.6),
+          ) *
+          (0.4 + 0.6 * Math.sin(x * 45) ** 2);
+      wave += "M" + x + " " + (42 - h) + "v" + 2 * h;
+    }
+
+    $(".track svg").innerHTML =
+      '<path stroke="#82939e" stroke-width="2.3" d="' + wave + '"/>';
+    function seek(t) {
+      pos = Math.round(t * 10) / 10;
+      $("time").textContent = clock(pos) + "." + (Math.round(pos * 10) % 10);
+      $("#head").style.left = "calc(" + pos / 1.2 + "% - 1px)";
+    }
+    function choose(i) {
+      const next = (i + clips.length) % clips.length;
+      if (next !== selected) resetCopy();
+      selected = next;
+      seek(clips[selected][0]);
+      draw();
+    }
+    function draw() {
+      updateQuality();
+      const [a, b] = clips[selected];
+      $("#single").innerHTML =
+        `Clip ${pad(selected + 1)} · ${b - a}s<small>${clock(a)} → ${clock(b)}</small>`;
+      document.querySelectorAll(".region,.clip").forEach((el) => el.remove());
+      clips.forEach(([a, b], i) => {
+        const num = pad(i + 1);
+        for (const rail of [false, true]) {
+          const btn = document.createElement("button");
+          btn.className = rail ? "clip" : "region";
+          btn.setAttribute("aria-pressed", selected === i);
+          btn.setAttribute(
+            "aria-label",
+            "Highlight " + num + ", " + clock(a) + " to " + clock(b),
+          );
+          btn.innerHTML = rail
+            ? "<b>" +
+              num +
+              '</b><div class="num">' +
+              clock(a) +
+              " → " +
+              clock(b) +
+              "<small>" +
+              (b - a) +
+              " seconds</small></div>"
+            : "<span>" + num + "</span>";
+          if (!rail)
+            btn.style.cssText =
+              "left:" + a / 1.2 + "%;width:" + (b - a) / 1.2 + "%";
+          btn.onclick = (e) => {
+            e.stopPropagation();
+            choose(i);
+            if (!rail && e.detail) scrub(e);
+            if (!e.detail)
+              document.querySelectorAll(rail ? ".clip" : ".region")[i].focus();
+          };
+          (rail ? $("#list") : track).append(btn);
+        }
+      });
+    }
+    function scrub(e) {
+      const r = track.getBoundingClientRect();
+      seek(Math.max(0, Math.min(120, ((e.clientX - r.left) * 120) / r.width)));
+    }
+    $(".timeline").onclick = scrub;
+    $("#prev").onclick = () => choose(selected - 1);
+    $("#next").onclick = () => choose(selected + 1);
+    function pause() {
+      clearInterval(timer);
+      timer = null;
+      $("#play path").setAttribute("d", "M6 4v16l13-8z");
+      $("#play").ariaLabel = "Play simulation";
+    }
+    $("#play").onclick = () => {
+      if (timer) return pause();
+      if (pos >= 120) seek(0);
+      timer = setInterval(() => {
+        seek(pos + 0.1);
+        if (pos >= 120) pause();
+      }, 100);
+      $("#play path").setAttribute("d", "M6 5h4v14H6zM14 5h4v14h-4z");
+      $("#play").ariaLabel = "Pause";
+    };
+    function show(title, copy) {
+      pause();
+      $("dialog h2").textContent = title;
+      $("dialog p").textContent = copy;
+      $("#copyOption").hidden = title !== "Export preview";
+      dialog.showModal();
+    }
+    function mark(edge) {
+      const t = Math.round(pos);
+      const low = edge
+        ? clips[selected][0] + 5
+        : (clips[selected - 1]?.[1] ?? 0);
+      const high = edge
+        ? (clips[selected + 1]?.[0] ?? 120)
+        : clips[selected][1] - 5;
+      if (t < low || t > high)
+        return show(
+          "Choose another point",
+          "Keep this sample highlight between its neighbors and at least five seconds long.",
+        );
+      if (clips[selected][edge] !== t) resetCopy();
+      clips[selected][edge] = t;
+      seek(t);
+      draw();
+    }
+    $("#start").onclick = () => mark(0);
+    $("#end").onclick = () => mark(1);
+    $("#help").onclick = () =>
+      show(
+        "Try the mockup",
+        "Click the waveform to seek. Q and E select highlights. I and O adjust the selected start and end to the nearest second. Space moves the cursor over a still image. Choose Compare and drag the divider to see simulated detail loss. Copy prepares the selected clip in either layout. Export saves one clip in Cut and all three in Roll. The mockup simulates both actions.",
+      );
+
+    const copyButton = $("#copy"),
+      notice = $("#notice");
+    const copyProgress = $("#copyProgress");
+    let clearNotice, progressTimer, finishTimer;
+    function setCopied(copied) {
+      const label = copied ? "Copied" : "Copy";
+      copyButton.classList.toggle("copied", copied);
+      $("#copy b").textContent = label;
+      copyButton.setAttribute("aria-label", label);
+      copyButton.title = copied
+        ? "Copy the selected clip again"
+        : "Prepare the selected clip for pasting";
+    }
+    function stopProgress() {
+      clearInterval(progressTimer);
+      copyProgress.hidden = true;
+      copyButton.removeAttribute("aria-busy");
+      copyButton.removeAttribute("aria-disabled");
+      notice.classList.remove("pending");
+    }
+    function resetCopy() {
+      clearTimeout(finishTimer);
+      clearTimeout(clearNotice);
+      stopProgress();
+      notice.textContent = "";
+      setCopied(false);
+    }
+    copyButton.onclick = () => {
+      if (copyButton.getAttribute("aria-disabled") === "true") return;
+      resetCopy();
+      const clip = "Clip " + pad(selected + 1);
+      const size = $("select").value;
+      const original = size === "Original quality";
+      const audio = $("#audio").checked ? "with audio" : "muted";
+      copyButton.setAttribute("aria-disabled", "true");
+
+      notice.classList.toggle("pending", !original);
+      const duration = original ? 650 : 3000;
+
+      if (!original) {
+        const started = performance.now();
+        copyButton.setAttribute("aria-busy", "true");
+        copyProgress.hidden = false;
+        function updateProgress() {
+          const percent = Math.min(
+            99,
+            Math.floor((100 * (performance.now() - started)) / duration),
+          );
+          copyProgress.value = percent;
+          copyButton.dataset.percent = percent + "%";
+        }
+        updateProgress();
+        progressTimer = setInterval(updateProgress, 50);
+      }
+      notice.textContent =
+        "Demo · " +
+        (original ? "Preparing " : "Compressing ") +
+        clip +
+        " · " +
+        size +
+        " · " +
+        audio;
+      finishTimer = setTimeout(() => {
+        stopProgress();
+        setCopied(true);
+        notice.textContent = "Demo · " + clip + " ready to paste · Ctrl+V";
+        clearNotice = setTimeout(() => (notice.textContent = ""), 4000);
+      }, duration);
+    };
+    $(".export").onclick = () => {
+      const batch = location.hash === "#roll";
+      const target = $("select").value;
+      show(
+        "Export preview",
+        (batch ? "3 files" : "Clip " + pad(selected + 1)) +
+          " · " +
+          target +
+          (batch && target !== "Original quality" ? " each" : "") +
+          " · " +
+          ($("#audio").checked ? "With audio" : "Muted") +
+          ". This mockup leaves your files and clipboard untouched.",
+      );
+    };
+    const source = $("#source"),
+      compare = $("#compare"),
+      divider = $("#divider");
+    function updateQuality() {
+      const seconds = clips[selected][1] - clips[selected][0];
+      const mb = parseInt($("select").value);
+      const original = Number.isNaN(mb);
+      const quality = $("#quality");
+      compare.disabled = original;
+      if (original) compare.setAttribute("aria-pressed", "false");
+      $("#comparison").hidden = compare.getAttribute("aria-pressed") !== "true";
+      quality.dataset.warn = "false";
+      if (original) {
+        quality.innerHTML = "<b>Original quality</b>No compression";
+        return;
+      }
+      // Match the video budget and warning thresholds in src-tauri/src/engine/quality.rs.
+      const bps = Math.floor(
+        ((mb * 1024 * 1024 * 8) / seconds -
+          ($("#audio").checked ? 160000 : 0)) *
+          0.97,
+      );
+      const density = bps / (2560 * 1440 * 60);
+      const tight = density < 0.035;
+      quality.dataset.warn = tight;
+      const advice = tight
+        ? "Motion may look blocky"
+        : density < 0.045
+          ? "Some detail loss likely"
+          : "Low risk of detail loss";
+      quality.innerHTML =
+        "<b>" +
+        advice +
+        "</b>" +
+        (bps / 1e6).toFixed(1) +
+        " Mbps · 1440p at 60 fps";
+      $(".result").textContent = mb + " MB · Simulated";
+      if ($("#comparison").hidden || !source.naturalWidth) return;
+      // Illustrate lost detail on this still. This is not a video encoder.
+      const canvas = $("canvas");
+      const scale = Math.min(1, Math.max(0.15, density / 0.055));
+      canvas.width = Math.round(source.naturalWidth * scale);
+      canvas.height = Math.round(source.naturalHeight * scale);
+      const ctx = canvas.getContext("2d");
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+    }
+    source.onload = updateQuality;
+    divider.oninput = () => {
+      $(".frame").style.setProperty("--split", divider.value + "%");
+      $(".source").hidden = divider.value < 20;
+      $(".result").hidden = divider.value > 72;
+    };
+    compare.onclick = () => {
+      compare.setAttribute(
+        "aria-pressed",
+        compare.getAttribute("aria-pressed") !== "true",
+      );
+      updateQuality();
+      if (!$("#comparison").hidden) divider.focus();
+    };
+    $("select").onchange = $("#audio").onchange = () => {
+      resetCopy();
+      updateQuality();
+    };
+    document.onkeydown = (e) => {
+      if (
+        dialog.open ||
+        e.altKey ||
+        e.ctrlKey ||
+        e.metaKey ||
+        e.target.matches("select,input")
+      )
+        return;
+      if (e.key === " " && e.target.matches("button,a")) return;
+      const action = {
+        q: "prev",
+        e: "next",
+        i: "start",
+        o: "end",
+        " ": "play",
+      }[e.key.toLowerCase()];
+      if (action) {
+        e.preventDefault();
+        $("#" + action).click();
+      }
+    };
+
+    seek(pos);
+    draw();
+  </script>
+</html>

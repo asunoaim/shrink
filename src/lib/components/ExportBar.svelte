@@ -11,6 +11,13 @@
     targetMb = $bindable(25),
     chosenFormat = $bindable(null),
     selectedTracks = $bindable([]),
+    active,
+    job,
+    fraction,
+    copied,
+    comparing,
+    onprepare,
+    onstop,
     advice,
     source,
     tracks,
@@ -30,6 +37,13 @@
     targetMb?: number;
     chosenFormat?: Format | null;
     selectedTracks?: number[];
+    active?: { number: number; start: number; end: number };
+    job: "copy" | "compare" | null;
+    fraction: number;
+    copied: boolean;
+    comparing: boolean;
+    onprepare: (action: "copy" | "compare") => void;
+    onstop: () => void;
     advice: SizeAdvice | null;
     source: Format;
     tracks: AudioTrack[];
@@ -53,6 +67,8 @@
   const zone = $derived(valueToPos(warnMb, minMb, maxMb));
   const inZone = $derived(mode === "shrink" && !!advice?.tooSmall && !chosenFormat);
 
+  let options = $state<HTMLDivElement>();
+  const percent = $derived(Math.floor(fraction * 100));
   let editing = $state(false);
   let typed = $state("");
   let showDetails = $state(false);
@@ -60,7 +76,12 @@
   const trackName = (t: AudioTrack) => t.title ?? `Audio ${t.index + 1}`;
   const done = $derived(outcomes.filter((o) => o.kind === "done") as Extract<ClipOutcome, { kind: "done" }>[]);
   const failed = $derived(outcomes.filter((o) => o.kind === "failed") as Extract<ClipOutcome, { kind: "failed" }>[]);
-  const chosenClean = $derived(!!chosenFormat && !!advice?.suggestions.find((s) => s.format.height === chosenFormat!.height && Math.round(s.format.fps) === Math.round(chosenFormat!.fps))?.clean);
+  const chosenClean = $derived(
+    !!chosenFormat &&
+      !!advice?.suggestions.find(
+        (s) => s.format.height === chosenFormat!.height && Math.round(s.format.fps) === Math.round(chosenFormat!.fps),
+      )?.clean,
+  );
 
   function showMb(mb: number) {
     return mb < 10 ? mb.toFixed(1) : Math.round(mb).toString();
@@ -109,56 +130,164 @@
 <div class="dock">
   {#if phase === "idle"}
     <div class="row">
-      <div class="seg" role="radiogroup" aria-label="Export mode">
-        <button role="radio" aria-checked={mode === "original"} class:on={mode === "original"} onclick={() => (mode = "original")}>Original quality</button>
-        <button role="radio" aria-checked={mode === "shrink"} class:on={mode === "shrink"} onclick={() => (mode = "shrink")}>Shrink to size</button>
-      </div>
+      <button class="btn ghost" popovertarget="output-options" aria-label="Output quality and size">
+        {mode === "original" ? "Original quality" : showMb(targetMb) + " MB"} <span class="muted">⌄</span>
+      </button>
+      <div id="output-options" class="options" bind:this={options} popover="auto">
+        <div class="seg" role="radiogroup" aria-label="Export mode">
+          <button
+            role="radio"
+            aria-checked={mode === "original"}
+            class:on={mode === "original"}
+            onclick={() => (mode = "original")}
+          >
+            Original quality
+          </button>
+          <button
+            role="radio"
+            aria-checked={mode === "shrink"}
+            class:on={mode === "shrink"}
+            onclick={() => (mode = "shrink")}
+          >
+            Shrink to size
+          </button>
+        </div>
 
-      {#if mode === "shrink"}
-        <div class="size">
-          <div class="slider" class:warn={inZone}>
-            <div class="zone" style:width={`${zone * 100}%`}></div>
-            <div class="fill" style:width={`${pos * 100}%`}></div>
-            <input type="range" min="0" max="1000" step="1" value={Math.round(pos * 1000)} oninput={onSlide} aria-label="Target size per clip" />
+        {#if mode === "shrink"}
+          <div class="presets">
+            {#each [10, 25, 50, 100] as mb}
+              <button
+                class="btn small"
+                class:ghost={targetMb !== mb}
+                onclick={() => {
+                  targetMb = Math.min(maxMb, Math.max(minMb, mb));
+                  chosenFormat = null;
+                  options?.hidePopover();
+                }}
+              >
+                {mb} MB
+              </button>
+            {/each}
           </div>
-          {#if editing}
-            <input class="typed" use:focusSelect bind:value={typed} onblur={commitEdit}
-              onkeydown={(e) => { if (e.key === "Enter") commitEdit(); if (e.key === "Escape") editing = false; e.stopPropagation(); }} />
-          {:else}
-            <button class="val" class:warn={inZone} onclick={startEdit} title="Click to type a size">
-              {showMb(targetMb)} MB<small>{count > 1 ? "each" : ""}</small>
-            </button>
-          {/if}
+          <div class="size">
+            <div class="slider" class:warn={inZone}>
+              <div class="zone" style:width={`${zone * 100}%`}></div>
+              <div class="fill" style:width={`${pos * 100}%`}></div>
+              <input
+                type="range"
+                min="0"
+                max="1000"
+                step="1"
+                value={Math.round(pos * 1000)}
+                oninput={onSlide}
+                aria-label="Target size per clip"
+              />
+            </div>
+            {#if editing}
+              <input
+                class="typed"
+                use:focusSelect
+                bind:value={typed}
+                onblur={commitEdit}
+                onkeydown={(e) => {
+                  if (e.key === "Enter") commitEdit();
+                  if (e.key === "Escape") editing = false;
+                  e.stopPropagation();
+                }}
+              />
+            {:else}
+              <button class="val" class:warn={inZone} onclick={startEdit} title="Click to type a size">
+                {showMb(targetMb)} MB<small>{count > 1 ? "each" : ""}</small>
+              </button>
+            {/if}
+          </div>
+        {:else}
+          <div class="size note">
+            Same quality as the recording. Clips can start up to a second early, the closest point where a cut stays
+            lossless.
+          </div>
+        {/if}
+      </div>
+      {#if tracks.length === 1}
+        <button class="audio" aria-pressed={selectedTracks.length > 0} onclick={() => toggleTrack(tracks[0].index)}>
+          <i></i>Audio
+        </button>
+      {:else if tracks.length >= 2}
+        <button class="btn ghost" popovertarget="tracks">Audio · {selectedTracks.length}</button>
+        <div class="options" id="tracks" popover="auto">
+          <div class="chips" aria-label="Audio tracks">
+            {#each tracks as t}
+              <button
+                class="chip"
+                class:on={selectedTracks.includes(t.index)}
+                aria-pressed={selectedTracks.includes(t.index)}
+                onclick={() => toggleTrack(t.index)}
+              >
+                {trackName(t)}
+              </button>
+            {/each}
+          </div>
         </div>
+      {/if}
+      {#if mode === "shrink"}
+        <button class="btn ghost" disabled={!active || !!job} aria-pressed={comparing} onclick={() => onprepare("compare")}>
+          {comparing ? "Close comparison" : job === "compare" ? percent + "%" : "Compare"}
+        </button>
+      {/if}
+      {#if mode === "shrink" && active}
+        {@const fps = chosenFormat?.fps ?? source.fps}
+        {@const height = chosenFormat?.height ?? source.height}
+        <span class="format muted">{height}p · {Math.round(fps)} fps</span>
+      {/if}
+      <span class="grow"></span>
+      {#if job}
+        <button class="btn ghost small" onclick={onstop}>Cancel</button>
+      {:else if active}
+        <span class="summary">Clip {active.number} · {(active.end - active.start).toFixed(1)}s</span>
       {:else}
-        <div class="size note">Same quality as the recording. Clips can start up to a second early, the closest point where a cut stays lossless.</div>
+        <span class="muted">{count ? "Select a clip to copy" : "Drag on the timeline to mark a clip"}</span>
       {/if}
-
-      {#if tracks.length >= 2}
-        <div class="chips" aria-label="Audio tracks">
-          {#each tracks as t}
-            <button class="chip" class:on={selectedTracks.includes(t.index)} aria-pressed={selectedTracks.includes(t.index)} onclick={() => toggleTrack(t.index)}>{trackName(t)}</button>
-          {/each}
-        </div>
-      {/if}
-
-      <button class="btn" disabled={count === 0} onclick={onexport}>
-        {count === 0 ? "Mark a section" : count === 1 ? "Export clip" : `Export ${count} clips`}
+      <button class="btn ghost" disabled={!count || !!job} onclick={onexport}>
+        {count > 1 ? "Export " + count + " clips" : "Export"}
+      </button>
+      <button
+        class="btn copy"
+        class:working={job === "copy"}
+        disabled={!active || !!job}
+        onclick={() => onprepare("copy")}
+        title="Copy the selected clip"
+      >
+        {#if job === "copy"}
+          {mode === "original" ? "Preparing" : percent + "%"}
+          {#if mode === "shrink"}<progress value={fraction} max="1" aria-label="Compression"></progress>{/if}
+        {:else}
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            {#if copied}<path d="m4 12 5 5L20 6" />{:else}<rect x="8" y="8" width="13" height="13" rx="2" /><path
+                d="M15 5V3H3v12h2"
+              />{/if}
+          </svg>{copied ? "Copied" : "Copy"}
+        {/if}
       </button>
     </div>
 
     {#if mode === "shrink" && chosenFormat}
       <div class="line">
         <span class="dot ok">✓</span>
-        <span>Exporting at <b>{fmtFormat(chosenFormat)}</b>
-          <span class="muted">{chosenClean ? `to fit ${showMb(targetMb)} MB cleanly.` : `to fit ${showMb(targetMb)} MB. Fast movement may still look blocky.`}</span></span>
+        <span>
+          Exporting at <b>{fmtFormat(chosenFormat)}</b>
+          <span class="muted">
+            {chosenClean
+              ? `to fit ${showMb(targetMb)} MB cleanly.`
+              : `to fit ${showMb(targetMb)} MB. Fast movement may still look blocky.`}
+          </span>
+        </span>
         <span class="grow"></span>
         <button class="fix alt" onclick={() => (chosenFormat = null)}>Keep {fmtFormat(source)}</button>
       </div>
     {:else if inZone && advice}
       <div class="line">
         <span class="dot">!</span>
-        <span><b>Tight for {fmtFormat(source)}</b> <span class="muted">— fast movement will look blocky.</span></span>
+        <span><b>Tight for {fmtFormat(source)}</b> <span class="muted"> · Fast movement may look blocky.</span></span>
         <span class="grow"></span>
         {#each advice.suggestions as s}
           <button class="fix" class:alt={!s.suggested} onclick={() => (chosenFormat = s.format)}>
@@ -168,7 +297,9 @@
       </div>
     {/if}
     {#if mode === "shrink" && encoder === "x264"}
-      <div class="line quiet"><span class="muted">No graphics-card encoder found. Shrinking uses the CPU (slower).</span></div>
+      <div class="line quiet">
+        <span class="muted">No graphics-card encoder found. Shrinking uses the CPU (slower).</span>
+      </div>
     {/if}
   {:else if phase === "exporting" && progress}
     {@const overall = (progress.clip - 1 + progress.fraction) / progress.count}
@@ -178,10 +309,14 @@
           {#if progress.preparing}
             Preparing…
           {:else}
-            Clip <b>{progress.clip} of {progress.count}</b> · {mode === "shrink" ? `shrinking to ${showMb(targetMb)} MB` : "copying losslessly"}
+            Clip <b>{progress.clip} of {progress.count}</b> · {mode === "shrink"
+              ? `shrinking to ${showMb(targetMb)} MB`
+              : "copying losslessly"}
           {/if}
         </span>
-        <span><b>{Math.round(overall * 100)}%</b>{progress.eta !== null ? ` · ~${Math.ceil(progress.eta)} s left` : ""}</span>
+        <span>
+          <b>{Math.round(overall * 100)}%</b>{progress.eta !== null ? ` · ~${Math.ceil(progress.eta)} s left` : ""}
+        </span>
       </div>
       <div class="bar"><i style:width={`${overall * 100}%`}></i></div>
       <div class="prog-actions"><button class="btn ghost" onclick={oncancel}>Cancel</button></div>
@@ -196,7 +331,9 @@
       <span class="grow result">
         {#if done.length > 0}
           <b>{done.length === 1 ? "1 clip saved" : `${done.length} clips saved`}</b>
-          <span class="muted">· {done.map((d) => fmtMb(d.sizeBytes)).join(" · ")}{copiedToClipboard ? " · copied to clipboard" : ""}</span>
+          <span class="muted">
+            · {done.map((d) => fmtMb(d.sizeBytes)).join(" · ")}{copiedToClipboard ? " · copied to clipboard" : ""}
+          </span>
         {:else}
           <b>Nothing was saved</b>
         {/if}
@@ -205,7 +342,9 @@
         {/if}
       </span>
       {#if failed.length > 0}
-        <button class="btn ghost small" aria-expanded={showDetails} onclick={() => (showDetails = !showDetails)}>Details</button>
+        <button class="btn ghost small" aria-expanded={showDetails} onclick={() => (showDetails = !showDetails)}>
+          Details
+        </button>
         <button class="btn ghost" onclick={onretry}>Try again</button>
       {/if}
       {#if done.length > 0}
@@ -217,7 +356,11 @@
       <ul class="details">
         {#each outcomes as o, i}
           {#if o.kind === "failed"}
-            <li><b>Clip {i + 1}:</b> {o.error}{#if o.detail} <code>{o.detail}</code>{/if}</li>
+            <li>
+              <b>Clip {i + 1}:</b>
+              {o.error}{#if o.detail}
+                <code>{o.detail}</code>{/if}
+            </li>
           {/if}
         {/each}
       </ul>
@@ -226,12 +369,99 @@
 </div>
 
 <style>
+  .format {
+    font-size: var(--t-sm);
+  }
   .dock {
-    margin: var(--s3) var(--s4) var(--s4);
-    padding: var(--s3) var(--s4);
-    border-radius: var(--r-md);
+    padding: var(--s4);
+    border-top: 1px solid var(--line);
+    margin-top: var(--s2);
+  }
+  .options {
     background: var(--panel);
+    color: var(--text);
     border: 1px solid var(--line);
+    padding: var(--s4);
+    border-radius: var(--r-md);
+    position: fixed;
+    inset: auto auto 84px var(--s4); /* geometry */
+    margin: 0;
+    box-shadow: var(--shadow);
+    width: min(420px, 90%); /* geometry */
+  } /* geometry */
+  .options::backdrop {
+    background: var(--tint);
+  }
+  .size,
+  .presets {
+    margin-top: var(--s3);
+  }
+  .presets {
+    display: flex;
+    gap: var(--s2);
+  }
+  .chips {
+    flex-wrap: wrap;
+  }
+  .summary {
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+  .copy,
+  .audio {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--s2);
+  }
+  .copy {
+    position: relative;
+    width: 104px; /* geometry */
+    height: 42px; /* geometry */
+    padding: 0;
+  } /* geometry */
+  .copy.working {
+    background: var(--panel-2);
+    color: var(--text);
+    opacity: 1;
+  }
+  progress {
+    position: absolute;
+    bottom: var(--s1);
+    width: 80%;
+    height: var(--s1);
+    appearance: none;
+  }
+  progress::-webkit-progress-bar {
+    background: var(--line);
+    border-radius: var(--r-sm);
+  }
+  progress::-webkit-progress-value {
+    background: var(--accent);
+    border-radius: var(--r-sm);
+  }
+  .audio {
+    border: none;
+    background: none;
+    padding: var(--s1);
+  }
+  .audio i {
+    display: flex;
+    width: var(--s6);
+    background: var(--muted);
+    border-radius: var(--r-pill);
+    padding: var(--s1);
+  }
+  .audio i:before {
+    content: "";
+    width: var(--s3);
+    height: var(--s3);
+    border-radius: 50%;
+    background: var(--bg);
+  }
+  .audio[aria-pressed="true"] i {
+    background: var(--accent);
+    justify-content: flex-end;
   }
   .row {
     display: flex;
@@ -249,6 +479,7 @@
     padding: var(--s1);
   }
   .seg button {
+    flex: 1;
     border: none;
     background: transparent;
     padding: var(--s2) var(--s4);
@@ -487,5 +718,21 @@
     color: var(--muted);
     white-space: pre-wrap;
     margin: var(--s1) 0 var(--s2);
+  }
+  @media (max-width: 1000px) { /* geometry */
+    /* geometry */
+    .format {
+      display: none;
+    }
+    .row {
+      gap: var(--s2);
+      flex-wrap: wrap;
+    }
+    .row .btn {
+      padding-inline: var(--s2);
+    }
+    .row .summary {
+      font-size: var(--t-sm);
+    }
   }
 </style>
