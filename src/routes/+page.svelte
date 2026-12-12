@@ -1,4 +1,5 @@
 <script lang="ts">
+  import PatchNotes from "$lib/components/PatchNotes.svelte";
   import { onMount, tick, untrack } from "svelte";
   import { open } from "@tauri-apps/plugin-dialog";
   import { revealItemInDir } from "@tauri-apps/plugin-opener";
@@ -377,7 +378,7 @@
   let focusByPointer = false;
 
   function onKey(e: KeyboardEvent) {
-    if (shortcuts?.open || document.querySelector(":popover-open")) return;
+    if (document.querySelector("dialog[open], :popover-open")) return;
     if (screen === "settings") {
       if (e.key === "Escape") closeSettings();
       return;
@@ -537,6 +538,7 @@
           info.fps,
         )} fps · {fmtMb(info.sizeBytes)}{/if}
     </div>
+    <PatchNotes />
     <UpdateNotice busy={phase === "exporting" || !!job} />
     {#if screen === "settings"}
       <button class="btn ghost small" onclick={closeSettings}>← Back</button>
