@@ -4,7 +4,7 @@ Open [the HTML mockups](index.html) in a desktop browser. Choose View Roll or Vi
 
 ## Cut
 
-Cut gives the timeline the full window width. Use it when you want to find a moment, set a size and paste the result into chat. It keeps the export controls on one line. The tradeoff is that you have to select a highlight to inspect its position.
+Cut gives the timeline the full window width. Use it when you want to find a moment, set a size and paste the result into chat. It keeps the export controls on one line. Copy for Discord uses only the selected highlight. The 10 MB target is a preset you can change.
 
 ## Roll
 
@@ -18,10 +18,10 @@ The [scalable mark](shrink.svg) redraws the [generated sketch](shrink.png) with 
 | --- | --- | --- |
 | Window | #18191B | #F4F2EB |
 | Text | #F7F6F3 | #1B2227 |
-| Mark | #FF572A | #FF572A |
+| Mark | #FF673C | #FF673C |
 | Selection | #FF7046 | #B3320B |
 | Export | #FF673C | #1B2227 |
 
 ## Try a cut
 
-Click the waveform inside the second highlight. Press I to move its start or O to move its end. The demo rounds to whole seconds and keeps five seconds per highlight so the sample controls stay readable. These limits apply only to the mockups. Choose a size and click Export to review the settings. The demo writes no files.
+Click the waveform inside the second highlight. Press I to move its start or O to move its end. The demo rounds to whole seconds and keeps five seconds per highlight so the sample controls stay readable. These limits apply only to the mockups. Choose a size and click Copy for Discord to preview the selected clip. Roll previews all three files. The demo leaves your clipboard and files untouched.
