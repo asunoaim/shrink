@@ -1,10 +1,13 @@
 <script lang="ts">
-  import { onMount, tick } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import { open } from "@tauri-apps/plugin-dialog";
   import { revealItemInDir } from "@tauri-apps/plugin-opener";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
   import {
     cancelExport,
+    waveform,
+    prepareClip,
+    onClipProgress,
     clipKeyframes,
     clipThumbs,
     copyToClipboard,
@@ -27,7 +30,7 @@
     type Settings,
     type SizeAdvice,
   } from "$lib/api";
-  import { bytesToMb, fmtMb, mbToBytes } from "$lib/format";
+  import { fmtTime, bytesToMb, fmtMb, mbToBytes } from "$lib/format";
   import { clampTarget, doneOutputs, mergeRetry } from "$lib/exporting";
   import { keyAction } from "$lib/keys";
   import { DEFAULT_SETTINGS, initialTracks, migrateTargetMb, resolveOutDir } from "$lib/settings";
@@ -49,7 +52,7 @@
   }
 
   function openSettings() {
-    if (phase === "exporting") return;
+    if (phase === "exporting" || job) return;
     player?.pause();
     screen = "settings";
   }
@@ -73,6 +76,8 @@
   let dragOver = $state(false);
   let proxyProgress: number | null = $state(null);
   let keyframesReady = $state(false);
+  let peaks = $state<number[]>([]);
+  let useWave = $state(true);
   let loadingName = $state("");
 
   // playback + sections
@@ -99,23 +104,109 @@
   let lastRun: { sections: (Section & { number: number })[]; outDir: string } | null = null;
   let runNumbers: number[] = []; // clip numbers in the current run, in order
   let retrying = false;
-  let picking = false; // folder dialog open: a second Export click must not start another run
+  let picking = $state(false); // folder dialog open: a second Export click must not start another run
   let startedAt = 0;
 
   const info = $derived(view?.info ?? null);
-  const source: Format = $derived(info ? { width: info.width, height: info.height, fps: info.fps } : { width: 0, height: 0, fps: 0 });
+  const source: Format = $derived(
+    info ? { width: info.width, height: info.height, fps: info.fps } : { width: 0, height: 0, fps: 0 },
+  );
+
+  const orderedCuts = $derived(numbered(sections));
+  const active = $derived(
+    orderedCuts.find((c) => c.id === selected) ?? (orderedCuts.length === 1 ? orderedCuts[0] : undefined),
+  );
+  let job = $state<"copy" | "compare" | null>(null);
+  let fraction = $state(0);
+  let prepared = $state("");
+  let copied = $state(false);
+  let comparing = $state(false);
+  let revision = 0;
+  let shortcuts: HTMLDialogElement;
+  const edit = $derived(JSON.stringify([info?.path, sections, active?.id, mode, targetMb, chosenFormat, selectedTracks]));
+
+  // Playback, seeking and opening Compare do not change the prepared file.
+  $effect(() => {
+    void edit;
+    untrack(invalidate);
+  });
+
+  function invalidate() {
+    revision++;
+    prepared = "";
+    copied = false;
+    comparing = false;
+    if (job) void cancelExport().catch(() => {});
+  }
+
+  async function prepare(action: "copy" | "compare") {
+    if (action === "compare" && comparing) {
+      comparing = false;
+      return;
+    }
+    if (!active || !info || loading || job || picking || phase !== "idle") return;
+    const cut = active;
+    const version = revision;
+    error = "";
+    job = action;
+    fraction = 0;
+    try {
+      const file =
+        prepared ||
+        (await prepareClip(info.path, {
+          sections: [{ start: cut.start, end: cut.end, number: cut.number }],
+          mode:
+            mode === "original"
+              ? { kind: "original" }
+              : { kind: "shrink", targetBytes: mbToBytes(targetMb), format: chosenFormat },
+          audioTracks: selectedTracks,
+          outDir: "",
+        }));
+      if (revision !== version) return;
+      prepared = file;
+      if (action === "copy") {
+        await copyToClipboard([file]);
+        if (revision === version) copied = true;
+      } else {
+        player?.pause();
+        player?.seek(currentTime >= cut.start && currentTime < cut.end ? currentTime : cut.start);
+        comparing = true;
+      }
+    } catch (e) {
+      if (revision === version && String(e) !== "Cancelled.") {
+        prepared = "";
+        copied = false;
+        error = String(e);
+      }
+    } finally {
+      job = null;
+    }
+  }
+
+  function jump(dir: 1 | -1) {
+    const next = neighbour(sections, selected, dir);
+    if (next) {
+      selected = next.id;
+      player?.seek(next.start);
+    }
+  }
+  function mark(edge: "in" | "out") {
+    if (!info || phase !== "idle") return;
+    const apply = edge === "in" ? markIn : markOut;
+    ({ sections, pendingIn, selected } = apply({ sections, pendingIn, selected }, currentTime, info.duration));
+  }
 
   // size advice follows the longest section, the target and the audio choice
   $effect(() => {
     const len = longest(sections);
     const hasAudio = selectedTracks.length > 0;
     const bytes = mbToBytes(targetMb);
+    const ticket = ++adviceTicket;
     if (!info || len <= 0) {
       advice = null;
       return;
     }
     // while dragging the slider, only the newest answer counts
-    const ticket = ++adviceTicket;
     sizeAdvice(len, bytes, hasAudio)
       .then((a) => ticket === adviceTicket && (advice = a))
       .catch(() => ticket === adviceTicket && (advice = null));
@@ -129,14 +220,16 @@
   });
 
   async function openPath(path: string) {
-    if (phase === "exporting") return;
+    if (phase === "exporting" || job || loading || picking) return;
     loading = true;
     loadingName = fileName(path);
     error = "";
     try {
       const v = await openClip(path);
+      invalidate();
       view = v;
       src = fileUrl(v.info.path);
+      advice = null;
       sections = [];
       selected = null;
       pendingIn = null;
@@ -150,6 +243,13 @@
       screen = "editor"; // dropped or opened while the settings page was up
       const opened = v.info.path;
       // both arrive later; drop them if another clip was opened meanwhile
+      peaks = [];
+      if (v.info.audioTracks.length)
+        waveform(opened)
+          .then((values) => {
+            if (view?.info.path === opened && values?.some(Boolean)) peaks = values;
+          })
+          .catch(() => {});
       clipKeyframes(opened)
         .then((k) => {
           if (view?.info.path !== opened) return;
@@ -190,7 +290,7 @@
   }
 
   async function runExport(ordered: (Section & { number: number })[], outDir?: string) {
-    if (!info || ordered.length === 0 || picking || phase === "exporting") return;
+    if (!info || ordered.length === 0 || job || loading || picking || phase === "exporting") return;
     let dir = outDir;
     if (!dir) {
       // set before the first await, so a second Export click meanwhile is ignored
@@ -211,6 +311,7 @@
         picking = false;
       }
     }
+    if (settings.copyToClipboard) copied = false;
     retrying = outDir !== undefined;
     if (!retrying) {
       lastRun = { sections: ordered, outDir: dir };
@@ -222,12 +323,18 @@
     startedAt = performance.now();
     phase = "exporting";
     try {
-      await startExport({
-        sections: ordered.map((s) => ({ start: s.start, end: s.end, number: s.number })),
-        mode: mode === "original" ? { kind: "original" } : { kind: "shrink", targetBytes: mbToBytes(targetMb), format: chosenFormat },
-        audioTracks: selectedTracks,
-        outDir: dir,
-      }, settings.copyToClipboard);
+      await startExport(
+        {
+          sections: ordered.map((s) => ({ start: s.start, end: s.end, number: s.number })),
+          mode:
+            mode === "original"
+              ? { kind: "original" }
+              : { kind: "shrink", targetBytes: mbToBytes(targetMb), format: chosenFormat },
+          audioTracks: selectedTracks,
+          outDir: dir,
+        },
+        settings.copyToClipboard,
+      );
     } catch (e) {
       // Cancel pressed while it was still preparing: nothing ran, nothing failed
       if (String(e) === "Cancelled.") {
@@ -237,7 +344,13 @@
       }
       phase = "done";
       const err: ClipOutcome = { kind: "failed", error: String(e), detail: "" };
-      outcomes = retrying ? mergeRetry(outcomes, runNumbers, runNumbers.map(() => err)) : ordered.map(() => err);
+      outcomes = retrying
+        ? mergeRetry(
+            outcomes,
+            runNumbers,
+            runNumbers.map(() => err),
+          )
+        : ordered.map(() => err);
       copiedToClipboard = false;
     }
   }
@@ -264,6 +377,7 @@
   let focusByPointer = false;
 
   function onKey(e: KeyboardEvent) {
+    if (shortcuts?.open || document.querySelector(":popover-open")) return;
     if (screen === "settings") {
       if (e.key === "Escape") closeSettings();
       return;
@@ -271,7 +385,10 @@
     const target = e.target as HTMLElement;
     if (!info || screen !== "editor") return;
     const action = keyAction(e.key, {
-      typing: target.tagName === "INPUT" || target.tagName === "TEXTAREA",
+      typing:
+        target.tagName === "SELECT" ||
+        (target.tagName === "INPUT" && !(target.matches('input[type="range"]') && e.key === " ")) ||
+        target.tagName === "TEXTAREA",
       buttonFocusedByKeyboard: target.tagName === "BUTTON" && !focusByPointer,
       exporting: phase === "exporting",
       shift: e.shiftKey,
@@ -280,14 +397,9 @@
     e.preventDefault();
     const frame = 1 / (info.fps || 60);
     switch (action.kind) {
-      case "jump": {
-        const next = neighbour(sections, selected, action.dir);
-        if (next) {
-          selected = next.id;
-          player?.seek(next.start);
-        }
+      case "jump":
+        jump(action.dir);
         break;
-      }
       case "toggle":
         player?.toggle();
         break;
@@ -295,10 +407,10 @@
         step(action.dir * (action.unit === "second" ? 1 : frame));
         break;
       case "markIn":
-        ({ sections, pendingIn, selected } = markIn({ sections, pendingIn, selected }, currentTime, info.duration));
+        mark("in");
         break;
       case "markOut":
-        ({ sections, pendingIn, selected } = markOut({ sections, pendingIn, selected }, currentTime, info.duration));
+        mark("out");
         break;
       case "remove":
         if (selected !== null) {
@@ -315,10 +427,19 @@
 
   onMount(() => {
     const unlisten: Promise<() => void>[] = [
+      onClipProgress((f) => {
+        if (job) fraction = Math.max(fraction, Math.min(0.99, f));
+      }),
       onExportEvent((e) => {
         if (!progress) return;
         if (e.kind === "clipStarted") {
-          progress = { ...progress, clip: runNumbers.indexOf(e.clipNumber) + 1, count: e.clipCount, fraction: 0, preparing: false };
+          progress = {
+            ...progress,
+            clip: runNumbers.indexOf(e.clipNumber) + 1,
+            count: e.clipCount,
+            fraction: 0,
+            preparing: false,
+          };
         }
         if (e.kind === "progress") {
           const overall = (progress.clip - 1 + e.fraction) / progress.count;
@@ -331,7 +452,13 @@
         if (retrying) {
           outcomes = mergeRetry(outcomes, runNumbers, d.outcomes);
           const all = doneOutputs(outcomes);
-          copiedToClipboard = settings.copyToClipboard && all.length > 0 && (await copyToClipboard(all).then(() => true, () => false));
+          copiedToClipboard =
+            settings.copyToClipboard &&
+            all.length > 0 &&
+            (await copyToClipboard(all).then(
+              () => true,
+              () => false,
+            ));
         } else {
           outcomes = d.outcomes;
           copiedToClipboard = d.copiedToClipboard;
@@ -391,41 +518,112 @@
   onkeydown={onKey}
 />
 
+<dialog bind:this={shortcuts}>
+  <h2>Keyboard shortcuts</h2>
+  <p>I / O &nbsp; Mark the start or end</p>
+  <p>Q / E &nbsp; Previous or next highlight</p>
+  <p>Space &nbsp; Play or pause</p>
+  <p>Left / Right &nbsp; Step one frame, or hold Shift for one second</p>
+  <p>Mouse wheel &nbsp; Skip one second, or hold Shift for five</p>
+  <p>Delete &nbsp; Remove the selected highlight</p>
+  <p>Escape &nbsp; Clear the selection</p>
+  <form method="dialog"><button class="btn">Close</button></form>
+</dialog>
 <div class="app">
   <header>
-    <div class="logo"><span class="mark"></span>shrink</div>
+    <div class="logo"><img src="/shrink.svg" width="25" alt="" />shrink</div>
     <div class="file">
-      {#if screen === "settings"}<b>Settings</b>{:else if info}<b>{fileName(info.path)}</b>{info.height}p · {Math.round(info.fps)} fps · {fmtMb(info.sizeBytes)}{/if}
+      {#if screen === "settings"}<b>Settings</b>{:else if info}<b>{fileName(info.path)}</b>{info.height}p · {Math.round(
+          info.fps,
+        )} fps · {fmtMb(info.sizeBytes)}{/if}
     </div>
-    <UpdateNotice busy={phase === "exporting"} />
+    <UpdateNotice busy={phase === "exporting" || !!job} />
     {#if screen === "settings"}
       <button class="btn ghost small" onclick={closeSettings}>← Back</button>
     {:else}
-      <button class="icon" bind:this={gearButton} aria-label="Settings" title="Settings" onclick={openSettings} disabled={phase === "exporting"}>⚙</button>
+      <button class="icon" title="Keyboard shortcuts" aria-label="Keyboard shortcuts" onclick={() => shortcuts.showModal()}>
+        <svg viewBox="0 0 24 24" width="19" fill="none" stroke="currentColor" stroke-width="1.7">
+          <rect x="2" y="5" width="20" height="14" rx="3" /><path
+            d="M6 9h1m3 0h1m3 0h1m2 0h1M6 12h1m3 0h1m3 0h1m2 0h1M9 15h6"
+          />
+        </svg>
+      </button>
+      <button
+        class="icon"
+        bind:this={gearButton}
+        aria-label="Settings"
+        title="Settings"
+        onclick={openSettings}
+        disabled={phase === "exporting" || !!job}
+      >
+        ⚙
+      </button>
     {/if}
     {#if screen === "editor" && info}
-      <button class="btn ghost small" onclick={pickFile} disabled={phase === "exporting"}>Open…</button>
+      <button class="btn ghost small" onclick={pickFile} disabled={phase === "exporting" || !!job}>Open…</button>
     {/if}
   </header>
 
   <div class="screen" hidden={screen === "settings"}>
     {#if view && info}
       <main>
-        <Player bind:this={player} {src} duration={info.duration} bind:currentTime bind:paused onerror={onPlayerError} />
+        <Player
+          bind:this={player}
+          {src}
+          duration={info.duration}
+          bind:currentTime
+          bind:paused
+          onerror={onPlayerError}
+          comparison={comparing && prepared && active
+            ? { src: fileUrl(prepared), start: active.start, end: active.end }
+            : null}
+          oncompareerror={() => {
+            comparing = false;
+            error = "Unable to play the compressed preview.";
+          }}
+        />
+        <div class="transport">
+          <div>{fmtTime(currentTime)} <span class="muted"> / {fmtTime(info.duration)}</span></div>
+          <div class="controls">
+            <button aria-label="Previous highlight" disabled={!sections.length} onclick={() => jump(-1)}>
+              <svg viewBox="0 0 24 24"><path d="M5 5v14m14 0L9 12l10-7z" /></svg>
+            </button>
+            <button class="play" aria-label={paused ? "Play" : "Pause"} onclick={() => player?.toggle()}>
+              <svg viewBox="0 0 24 24">
+                <path fill="currentColor" d={paused ? "M7 5v14l12-7z" : "M6 5h4v14H6zM14 5h4v14h-4z"} />
+              </svg>
+            </button>
+            <button aria-label="Next highlight" disabled={!sections.length} onclick={() => jump(1)}>
+              <svg viewBox="0 0 24 24"><path d="M19 5v14M5 19l10-7L5 5z" /></svg>
+            </button>
+          </div>
+          <div class="controls">
+            {#if peaks.length && view.thumbs}<button class="muted" onclick={() => (useWave = !useWave)}>
+                {useWave ? "Thumbnails" : "Waveform"}
+              </button>{/if}
+            <button aria-label="Mark start" disabled={phase !== "idle"} onclick={() => mark("in")}>
+              <kbd>I</kbd> In
+            </button><button aria-label="Mark end" disabled={phase !== "idle"} onclick={() => mark("out")}>
+              <kbd>O</kbd> Out
+            </button>
+          </div>
+        </div>
         <Timeline
           duration={info.duration}
           {currentTime}
-          onseek={(t) => player?.seek(t)}
+          onseek={(t) => {
+            if (active && (t < active.start || t >= active.end)) comparing = false;
+            player?.seek(t);
+          }}
+          peaks={useWave ? peaks : []}
           thumbs={view.thumbs ? fileUrl(view.thumbs) : null}
           keyframes={info.keyframes}
           showActualStart={mode === "original" && keyframesReady}
+          activeId={active?.id}
           {pendingIn}
           bind:sections
           bind:selected
         />
-        <div class="hint muted">
-          Drag on the timeline or press <kbd>I</kbd> <kbd>O</kbd> to mark a highlight · <kbd>Q</kbd> <kbd>E</kbd> jump between highlights · <kbd>Space</kbd> plays · <kbd>←</kbd><kbd>→</kbd> frame, <kbd>Shift</kbd> second · wheel skips · <kbd>Del</kbd> removes
-        </div>
       </main>
       <ExportBar
         bind:mode
@@ -433,6 +631,13 @@
         bind:chosenFormat
         bind:selectedTracks
         {advice}
+        {active}
+        {job}
+        {fraction}
+        {copied}
+        {comparing}
+        onprepare={prepare}
+        onstop={invalidate}
         {source}
         tracks={info.audioTracks}
         count={sections.length}
@@ -452,6 +657,7 @@
         {#if loading}
           <div class="big">Opening {loadingName}…</div>
         {:else}
+          <img src="/shrink.svg" alt="" width="58" />
           <div class="big">Drop a clip here</div>
           <div class="muted">or right-click any video → Open in shrink</div>
           <button class="btn ghost" onclick={pickFile}>Open file…</button>
@@ -497,13 +703,8 @@
     font-size: var(--t-xl);
     letter-spacing: -0.02em;
   }
-  .mark {
-    width: 14px; /* geometry */
-    height: 14px; /* geometry */
-    border-radius: 50%;
-    background: var(--accent);
-  }
   .file {
+    text-align: center;
     flex: 1;
     min-width: 0; /* geometry */
     font-size: var(--t-sm);
@@ -551,10 +752,58 @@
     gap: var(--s3);
     padding: 0 var(--s4);
   }
-  .hint {
-    font-size: var(--t-xs);
-    text-align: center;
-    margin-top: var(--s3);
+  dialog {
+    background: var(--panel);
+    color: var(--text);
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    padding: var(--s5);
+  }
+  dialog::backdrop {
+    background: var(--scrim);
+  }
+  .transport {
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    font-variant-numeric: tabular-nums;
+  }
+  .controls {
+    display: flex;
+    gap: var(--s2);
+    align-items: center;
+  }
+  .controls:last-child {
+    justify-self: end;
+  }
+  .controls button {
+    display: flex;
+    align-items: center;
+    background: none;
+    border: none;
+    padding: var(--s2);
+    border-radius: var(--r-sm);
+  }
+  .controls button:disabled {
+    opacity: 0.5;
+  }
+  .controls button:hover {
+    background: var(--panel-2);
+  }
+  .controls svg {
+    width: var(--t-xl);
+    height: var(--t-xl);
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.6;
+  }
+  .controls .play {
+    border-radius: 50%;
+    background: var(--text);
+    color: var(--bg);
+  }
+  .controls .play:hover {
+    background: var(--accent);
   }
   kbd {
     font-family: var(--font);
@@ -577,7 +826,9 @@
     justify-content: center;
     gap: var(--s3);
     text-align: center;
-    transition: border-color 0.15s, background 0.15s;
+    transition:
+      border-color 0.15s,
+      background 0.15s;
   }
   .drop.over {
     border-color: var(--accent);
