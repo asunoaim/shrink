@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 90" fill="#82e6cf">
+  <title>shrink</title>
+  <path fill-rule="evenodd" d="M22 0H100L75 25H32L8 49L0 41V22ZM19 6V19H32V6ZM39 6V19H52V6Z"/>
+  <path d="M27 35H83L87 39L73 55H17L13 51Z"/>
+  <path fill-rule="evenodd" transform="rotate(180 50 45)" d="M22 0H100L75 25H32L8 49L0 41V22ZM19 6V19H32V6ZM39 6V19H52V6Z"/>
+</svg>
