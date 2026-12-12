@@ -22,7 +22,7 @@ export type ClipInfo = {
   keyframes: number[];
 };
 
-export type ClipView = { info: ClipInfo; thumbs: string | null; thumbCount: number; encoder: Encoder };
+export type ClipView = { info: ClipInfo; thumbs: string | null; thumbCount: number; encoder: Encoder | null };
 
 export type Suggestion = { format: Format; bpp: number; clean: boolean; suggested: boolean };
 export type SizeAdvice = {
@@ -77,7 +77,7 @@ export const sizeAdvice = (longest: number, targetBytes: number, hasAudio: boole
 export const startExport = (request: ExportRequest, copyToClipboard: boolean) =>
   invoke<unknown[]>("start_export", { request, copyToClipboard });
 export const cancelExport = () => invoke<void>("cancel_export");
-export const makeProxy = () => invoke<string>("make_proxy");
+export const makeProxy = (forceTranscode?: boolean) => invoke<string>("make_proxy", { forceTranscode });
 export const initialFile = () => invoke<string | null>("initial_file");
 export const copyToClipboard = (paths: string[]) => invoke<void>("copy_to_clipboard", { paths });
 
@@ -85,8 +85,11 @@ export const onExportEvent = (f: (e: RunEvent) => void): Promise<UnlistenFn> =>
   listen<RunEvent>("export-event", (e) => f(e.payload));
 export const onExportDone = (f: (e: ExportDone) => void): Promise<UnlistenFn> =>
   listen<ExportDone>("export-done", (e) => f(e.payload));
-export const onProxyProgress = (f: (fraction: number) => void): Promise<UnlistenFn> =>
-  listen<number>("proxy-progress", (e) => f(e.payload));
+export type ProxyProgress = { path: string; fraction: number };
+export const onProxyProgress = (f: (event: ProxyProgress) => void): Promise<UnlistenFn> =>
+  listen<ProxyProgress>("proxy-progress", (e) => f(e.payload));
+export const onEncoderReady = (f: (encoder: Encoder) => void): Promise<UnlistenFn> =>
+  listen<Encoder>("encoder-ready", (e) => f(e.payload));
 
 export const fileUrl = (path: string) => convertFileSrc(path);
 
