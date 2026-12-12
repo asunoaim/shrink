@@ -1,6 +1,8 @@
 mod common;
 
-use shrink_lib::engine::probe::{keyframes, probe, probe_quick};
+use shrink_lib::engine::probe::{
+    keyframes, keyframes_via_ffprobe, load_cached_keyframes, mp4_keyframes, probe, probe_quick, save_cached_keyframes,
+};
 use shrink_lib::engine::EngineError;
 
 #[test]
@@ -82,4 +84,27 @@ fn keyframes_later_match_the_full_probe() {
     let full = probe(&t, &common::fixture_two_tracks()).unwrap();
     let quick = probe_quick(&t, &common::fixture_two_tracks()).unwrap();
     assert_eq!(keyframes(&t, &quick).unwrap(), full.keyframes);
+}
+
+#[test]
+fn native_mp4_keyframes_match_ffprobe_on_bframe_clip() {
+    let t = common::tools();
+    let quick = probe_quick(&t, &common::fixture_two_tracks()).unwrap();
+    assert_eq!(quick.pix_fmt, "yuv420p");
+    assert_eq!(quick.audio_tracks[0].codec, "aac");
+    let native = mp4_keyframes(&quick.path, quick.start_time).expect("native MP4 parser should handle fixture");
+    let oracle = keyframes_via_ffprobe(&t, &quick).unwrap();
+    assert_eq!(native.len(), oracle.len(), "native={native:?} vs oracle={oracle:?}");
+    for (a, b) in native.iter().zip(oracle.iter()) {
+        assert!((a - b).abs() < 0.002, "mismatch: native {a} vs ffprobe {b}");
+    }
+}
+
+#[test]
+fn keyframe_cache_roundtrip() {
+    let dir = common::out_dir();
+    let path = dir.path().join("kf.bin");
+    let src = vec![0.0, 1.0, 2.5, 4.125];
+    save_cached_keyframes(&path, &src).unwrap();
+    assert_eq!(load_cached_keyframes(&path), Some(src));
 }

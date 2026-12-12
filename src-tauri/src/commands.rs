@@ -7,18 +7,23 @@ use crate::engine::plan::{self, ExportJob, ExportRequest};
 use crate::engine::preview;
 use crate::engine::probe::{self, ClipInfo};
 use crate::engine::quality::{self, Format, SizeAdvice};
-use crate::engine::runner::{self, CancelFlag, ClipOutcome};
+use crate::engine::runner::{self, CancelFlag, ClipOutcome, RunEvent};
 use crate::engine::tools::Tools;
 use crate::engine::{EngineError, Result};
 use crate::settings::{self, Settings};
 use serde::Serialize;
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::UNIX_EPOCH;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 const THUMB_COUNT: u32 = 24;
 const THUMB_HEIGHT: u32 = 72;
+
+static CACHE_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone)]
 struct OpenClip {
@@ -27,13 +32,38 @@ struct OpenClip {
 }
 
 #[derive(Default)]
+struct EncoderSlot {
+    value: Option<Encoder>,
+    detecting: bool,
+}
+
+type KeyframeWaiter = Arc<(Mutex<Option<std::result::Result<Vec<f64>, String>>>, Condvar)>;
+
 pub struct AppState {
     tools: Mutex<Option<Tools>>,
-    encoder: Mutex<Option<Encoder>>,
+    encoder: Arc<(Mutex<EncoderSlot>, Condvar)>,
     clip: Mutex<Option<OpenClip>>,
+    preprobed: Mutex<Option<(PathBuf, ClipInfo)>>,
+    keyframe_scans: Mutex<HashMap<PathBuf, KeyframeWaiter>>,
     cancel: Mutex<Option<CancelFlag>>,
+    proxy_cancel: Mutex<Option<CancelFlag>>,
     /// One export at a time, so two runs can't race for the same file names.
-    exporting: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    exporting: Arc<AtomicBool>,
+}
+
+impl Default for AppState {
+    fn default() -> Self {
+        Self {
+            tools: Mutex::new(None),
+            encoder: Arc::new((Mutex::new(EncoderSlot::default()), Condvar::new())),
+            clip: Mutex::new(None),
+            preprobed: Mutex::new(None),
+            keyframe_scans: Mutex::new(HashMap::new()),
+            cancel: Mutex::new(None),
+            proxy_cancel: Mutex::new(None),
+            exporting: Arc::new(AtomicBool::new(false)),
+        }
+    }
 }
 
 impl AppState {
@@ -45,8 +75,35 @@ impl AppState {
         Ok(t.clone().unwrap())
     }
 
-    fn encoder(&self, tools: &Tools) -> Encoder {
-        *self.encoder.lock().unwrap().get_or_insert_with(|| encoder::detect(tools))
+    /// Non-blocking peek of the detected/cached encoder so `open_clip` never stalls at startup.
+    fn cached_encoder(&self) -> Option<Encoder> {
+        self.encoder.0.lock().unwrap().value
+    }
+
+    /// Wait for startup detection (or detect on demand) when an export/proxy needs the encoder.
+    fn wait_encoder(&self, app: &AppHandle, tools: &Tools) -> Encoder {
+        let (lock, cvar) = &*self.encoder;
+        let mut slot = lock.lock().unwrap();
+        loop {
+            if let Some(enc) = slot.value {
+                return enc;
+            }
+            if slot.detecting {
+                slot = cvar.wait(slot).unwrap();
+                continue;
+            }
+            slot.detecting = true;
+            break;
+        }
+        drop(slot);
+
+        let detected = detect_and_cache_encoder(app, tools);
+        let mut slot = lock.lock().unwrap();
+        slot.value = Some(detected);
+        slot.detecting = false;
+        cvar.notify_all();
+        let _ = app.emit("encoder-ready", detected);
+        detected
     }
 
     fn clip(&self) -> Result<ClipInfo> {
@@ -59,7 +116,37 @@ impl AppState {
     }
 
     fn set_clip(&self, info: ClipInfo) {
+        self.cancel_proxy();
         *self.clip.lock().unwrap() = Some(OpenClip { info, keyframes_ready: false });
+    }
+
+    fn start_proxy_cancel(&self) -> CancelFlag {
+        let mut guard = self.proxy_cancel.lock().unwrap();
+        if let Some(prev) = guard.take() {
+            prev.cancel();
+        }
+        let next = CancelFlag::new();
+        *guard = Some(next.clone());
+        next
+    }
+
+    fn cancel_proxy(&self) {
+        if let Some(prev) = self.proxy_cancel.lock().unwrap().take() {
+            prev.cancel();
+        }
+    }
+
+    fn store_preprobed(&self, info: ClipInfo) {
+        *self.preprobed.lock().unwrap() = Some((info.path.clone(), info));
+    }
+
+    fn take_preprobed(&self, path: &Path) -> Option<ClipInfo> {
+        let mut guard = self.preprobed.lock().unwrap();
+        if guard.as_ref().is_some_and(|(p, _)| p == path) {
+            guard.take().map(|(_, info)| info)
+        } else {
+            None
+        }
     }
 
     /// The open clip, if it is still `path` (results for an older clip are dropped).
@@ -96,7 +183,6 @@ impl AppState {
     /// runs, so Cancel works while keyframes are still being read. A cancel
     /// during planning, or a planning error, frees the slot again.
     fn begin_export<T>(&self, plan: impl FnOnce() -> Result<T>) -> Result<(T, CancelFlag)> {
-        use std::sync::atomic::Ordering;
         if self.exporting.swap(true, Ordering::SeqCst) {
             return Err(EngineError::InvalidRequest("an export is already running".into()));
         }
@@ -118,15 +204,103 @@ impl AppState {
         }
     }
 
-    /// Scans once per clip; later calls return the stored list.
-    fn ensure_keyframes(&self, tools: &Tools, path: &Path) -> Result<Vec<f64>> {
+    /// Scans once per clip with in-flight deduplication and disk caching; later or
+    /// concurrent calls wait for the active scan instead of launching a duplicate probe.
+    fn ensure_keyframes(&self, app: Option<&AppHandle>, tools: &Tools, path: &Path) -> Result<Vec<f64>> {
         if let Some(k) = self.ready_keyframes(path)? {
             return Ok(k);
         }
-        let info = self.clip_if(path)?;
-        let k = probe::keyframes(tools, &info)?;
-        self.store_keyframes(path, k.clone())?;
-        Ok(k)
+
+        // Check disk cache first (especially helpful for MKV and non-MP4 clips on reopen)
+        let cache_path = app.and_then(|a| cache_file(a, "keyframes", path, "bin").ok());
+        if let Some(ref cp) = cache_path {
+            if let Some(k) = probe::load_cached_keyframes(cp) {
+                self.store_keyframes(path, k.clone())?;
+                return Ok(k);
+            }
+        }
+
+        // Join an already-running scan for this exact path, or register ourselves as the scanner.
+        let (waiter, is_owner) = {
+            let mut map = self.keyframe_scans.lock().unwrap();
+            if let Some(existing) = map.get(path) {
+                (Arc::clone(existing), false)
+            } else {
+                let w: KeyframeWaiter = Arc::new((Mutex::new(None), Condvar::new()));
+                map.insert(path.to_path_buf(), Arc::clone(&w));
+                (w, true)
+            }
+        };
+
+        if !is_owner {
+            let (lock, cvar) = &*waiter;
+            let mut guard = lock.lock().unwrap();
+            while guard.is_none() {
+                guard = cvar.wait(guard).unwrap();
+            }
+            return match guard.as_ref().unwrap() {
+                Ok(k) => {
+                    let _ = self.store_keyframes(path, k.clone());
+                    Ok(k.clone())
+                }
+                Err(msg) => Err(EngineError::Probe(msg.clone())),
+            };
+        }
+
+        // Panic/error-safe cleanup guard so waiting callers can never deadlock.
+        struct ScanGuard<'a> {
+            state: &'a AppState,
+            path: PathBuf,
+            waiter: KeyframeWaiter,
+            completed: bool,
+        }
+        impl Drop for ScanGuard<'_> {
+            fn drop(&mut self) {
+                self.state.keyframe_scans.lock().unwrap().remove(&self.path);
+                if !self.completed {
+                    let (lock, cvar) = &*self.waiter;
+                    let mut g = lock.lock().unwrap();
+                    if g.is_none() {
+                        *g = Some(Err("keyframe scan aborted".into()));
+                    }
+                    cvar.notify_all();
+                }
+            }
+        }
+
+        let mut guard = ScanGuard {
+            state: self,
+            path: path.to_path_buf(),
+            waiter: Arc::clone(&waiter),
+            completed: false,
+        };
+
+        let result = self.clip_if(path).and_then(|info| probe::keyframes(tools, &info));
+        match result {
+            Ok(k) => {
+                if let Some(ref cp) = cache_path {
+                    let _ = probe::save_cached_keyframes(cp, &k);
+                }
+                let store_res = self.store_keyframes(path, k.clone());
+                {
+                    let (lock, cvar) = &*waiter;
+                    *lock.lock().unwrap() = Some(Ok(k.clone()));
+                    cvar.notify_all();
+                }
+                guard.completed = true;
+                store_res?;
+                Ok(k)
+            }
+            Err(e) => {
+                {
+                    let (lock, cvar) = &*waiter;
+                    *lock.lock().unwrap() = Some(Err(e.to_string()));
+                    cvar.notify_all();
+                }
+                guard.completed = true;
+                Err(e)
+            }
+        }
     }
 }
 
@@ -136,7 +310,7 @@ pub struct ClipView {
     pub info: ClipInfo,
     pub thumbs: Option<PathBuf>,
     pub thumb_count: u32,
-    pub encoder: Encoder,
+    pub encoder: Option<Encoder>,
 }
 
 #[derive(Clone, Serialize)]
@@ -146,37 +320,65 @@ struct ExportDone {
     copied_to_clipboard: bool,
 }
 
-/// Quick: stream info only. Keyframes and thumbnails follow via `clip_keyframes` / `clip_thumbs`.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProxyProgress {
+    path: PathBuf,
+    fraction: f64,
+}
+
+/// Quick: stream info only. Never blocks on startup encoder detection.
 #[tauri::command]
-pub async fn open_clip(app: AppHandle, state: State<'_, AppState>, path: String) -> Result<ClipView> {
-    let tools = state.tools()?;
-    let info = probe::probe_quick(&tools, Path::new(&path))?;
-    allow(&app, &info.path)?;
-    let encoder = state.encoder(&tools);
-    let thumbs = cache_file(&app, "thumbs", &info.path, "png").ok().filter(|png| png.is_file());
-    if let Some(t) = &thumbs {
-        allow(&app, t)?;
-    }
-    state.set_clip(info.clone());
-    Ok(ClipView { info, thumbs, thumb_count: THUMB_COUNT, encoder })
+pub async fn open_clip(app: AppHandle, path: String) -> Result<ClipView> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let tools = state.tools()?;
+        let p = PathBuf::from(&path);
+        let info = match state.take_preprobed(&p) {
+            Some(pre) => pre,
+            None => probe::probe_quick(&tools, &p)?,
+        };
+        allow(&app, &info.path)?;
+        let encoder = state.cached_encoder();
+        let thumbs = cache_file(&app, "thumbs", &info.path, "jpg")
+            .ok()
+            .filter(|img| img.is_file());
+        if let Some(t) = &thumbs {
+            allow(&app, t)?;
+        }
+        state.set_clip(info.clone());
+        Ok(ClipView { info, thumbs, thumb_count: THUMB_COUNT, encoder })
+    })
+    .await
+    .map_err(|e| EngineError::InvalidRequest(e.to_string()))?
 }
 
 #[tauri::command]
-pub async fn clip_keyframes(state: State<'_, AppState>, path: String) -> Result<Vec<f64>> {
-    let tools = state.tools()?;
-    state.ensure_keyframes(&tools, Path::new(&path))
+pub async fn clip_keyframes(app: AppHandle, path: String) -> Result<Vec<f64>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let tools = state.tools()?;
+        state.ensure_keyframes(Some(&app), &tools, Path::new(&path))
+    })
+    .await
+    .map_err(|e| EngineError::InvalidRequest(e.to_string()))?
 }
 
 #[tauri::command]
-pub async fn clip_thumbs(app: AppHandle, state: State<'_, AppState>, path: String) -> Result<PathBuf> {
-    let tools = state.tools()?;
-    let info = state.clip_if(Path::new(&path))?;
-    let png = cache_file(&app, "thumbs", &info.path, "png")?;
-    if !png.is_file() {
-        preview::thumbnail_strip(&tools, &info, &png, THUMB_COUNT, THUMB_HEIGHT)?;
-    }
-    allow(&app, &png)?;
-    Ok(png)
+pub async fn clip_thumbs(app: AppHandle, path: String) -> Result<PathBuf> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let tools = state.tools()?;
+        let info = state.clip_if(Path::new(&path))?;
+        let img = cache_file(&app, "thumbs", &info.path, "jpg")?;
+        if !img.is_file() {
+            preview::thumbnail_strip(&tools, &info, &img, THUMB_COUNT, THUMB_HEIGHT)?;
+        }
+        allow(&app, &img)?;
+        Ok(img)
+    })
+    .await
+    .map_err(|e| EngineError::InvalidRequest(e.to_string()))?
 }
 
 #[tauri::command]
@@ -186,31 +388,91 @@ pub fn size_advice(state: State<'_, AppState>, longest: f64, target_bytes: u64, 
     Ok(quality::advice(c.size_bytes, c.duration, longest, target_bytes, has_audio, &src))
 }
 
-/// Plans the export and starts it in the background. Progress arrives as
-/// `export-event`, the end as `export-done`.
+/// Plans the export and starts it in the background. Reuses cached prepared clips when matching,
+/// and runs uncached jobs in parallel. Progress arrives as `export-event`, the end as `export-done`.
 #[tauri::command]
 pub async fn start_export(
     app: AppHandle,
-    state: State<'_, AppState>,
     request: ExportRequest,
     copy_to_clipboard: bool,
 ) -> Result<Vec<ExportJob>> {
-    let ((jobs, tools), cancel) = state.begin_export(|| {
-        let tools = state.tools()?;
-        let mut info = state.clip()?;
-        if matches!(request.mode, plan::Mode::Original) {
-            // lossless cuts need to know where they may start
-            info.keyframes = state.ensure_keyframes(&tools, &info.path)?;
-        }
-        Ok((plan::plan(&info, &request, state.encoder(&tools), &|p| p.exists())?, tools))
-    })?;
-    let exporting = state.exporting.clone();
+    let app_for_plan = app.clone();
+    let ((jobs, tools, src_meta), cancel, exporting) = tauri::async_runtime::spawn_blocking(move || {
+        let state = app_for_plan.state::<AppState>();
+        let planned = state.begin_export(|| {
+            let tools = state.tools()?;
+            let mut info = state.clip()?;
+            if matches!(request.mode, plan::Mode::Original) {
+                // lossless cuts need to know where they may start
+                info.keyframes = state.ensure_keyframes(Some(&app_for_plan), &tools, &info.path)?;
+            }
+            let encoder = state.wait_encoder(&app_for_plan, &tools);
+            let src_meta = source_fingerprint(&info.path)?;
+            Ok((plan::plan(&info, &request, encoder, &|p| p.exists())?, tools, src_meta))
+        })?;
+        Ok::<_, EngineError>((planned.0, planned.1, state.exporting.clone()))
+    })
+    .await
+    .map_err(|e| EngineError::InvalidRequest(e.to_string()))??;
 
     let thread_jobs = jobs.clone();
     std::thread::spawn(move || {
-        let outcomes = runner::run_all(&tools, &thread_jobs, &cancel, &mut |e| {
-            let _ = app.emit("export-event", e);
-        });
+        let count = thread_jobs.len();
+        let mut final_outcomes: Vec<Option<ClipOutcome>> = vec![None; count];
+        let mut miss_indices: Vec<usize> = Vec::new();
+        let mut miss_jobs: Vec<ExportJob> = Vec::new();
+
+        // Serve any clips already prepared via Compare or Copy directly from cache in milliseconds.
+        for (i, job) in thread_jobs.iter().enumerate() {
+            if cancel.is_cancelled() {
+                let outcome = ClipOutcome::Cancelled;
+                let _ = app.emit("export-event", RunEvent::ClipFinished { clip_number: job.clip_number, outcome: outcome.clone() });
+                final_outcomes[i] = Some(outcome);
+                continue;
+            }
+            let key = job.logical_cache_key(src_meta.0, src_meta.1);
+            let ext = job.output.extension().and_then(|e| e.to_str()).unwrap_or("mp4");
+            let cached = prepared_cache_dir(&app, key)
+                .ok()
+                .and_then(|dir| find_cached_prepared(&dir, ext));
+            if let Some(cached_file) = cached {
+                let n = job.clip_number;
+                let _ = app.emit("export-event", RunEvent::ClipStarted { clip_number: n, clip_count: count });
+                let outcome = match copy_cached_to_output(&cached_file, &job.output, &cancel, &mut |fraction| {
+                    let _ = app.emit("export-event", RunEvent::Progress { clip_number: n, fraction });
+                }) {
+                    Ok(size_bytes) => {
+                        let _ = app.emit("export-event", RunEvent::Progress { clip_number: n, fraction: 1.0 });
+                        ClipOutcome::Done { output: job.output.clone(), size_bytes }
+                    }
+                    Err(EngineError::Cancelled) => ClipOutcome::Cancelled,
+                    Err(e) => ClipOutcome::Failed { error: e.user_message(), detail: e.to_string() },
+                };
+                let _ = app.emit("export-event", RunEvent::ClipFinished { clip_number: n, outcome: outcome.clone() });
+                final_outcomes[i] = Some(outcome);
+            } else {
+                miss_indices.push(i);
+                miss_jobs.push(job.clone());
+            }
+        }
+
+        if !miss_jobs.is_empty() {
+            let miss_outcomes = runner::run_all_parallel(&tools, &miss_jobs, &cancel, &mut |mut e| {
+                // Keep total clip_count consistent with the full batch even when some clips hit cache.
+                if let RunEvent::ClipStarted { clip_count, .. } = &mut e {
+                    *clip_count = count;
+                }
+                let _ = app.emit("export-event", e);
+            });
+            for (idx, outcome) in miss_indices.into_iter().zip(miss_outcomes.into_iter()) {
+                final_outcomes[idx] = Some(outcome);
+            }
+        }
+
+        let outcomes: Vec<ClipOutcome> = final_outcomes
+            .into_iter()
+            .map(|o| o.unwrap_or(ClipOutcome::Cancelled))
+            .collect();
         let done: Vec<PathBuf> = outcomes
             .iter()
             .filter_map(|o| match o {
@@ -219,15 +481,32 @@ pub async fn start_export(
             })
             .collect();
         let copied_to_clipboard = copy_to_clipboard && !done.is_empty() && clipboard::copy_files(&done).is_ok();
-        exporting.store(false, std::sync::atomic::Ordering::SeqCst);
+        exporting.store(false, Ordering::SeqCst);
         let _ = app.emit("export-done", ExportDone { outcomes, copied_to_clipboard });
     });
     Ok(jobs)
 }
 
 #[tauri::command]
-pub async fn waveform(state: State<'_, AppState>, path: PathBuf) -> Result<Vec<u16>> {
-    preview::waveform(&state.tools()?, &state.clip_if(&path)?)
+pub async fn waveform(app: AppHandle, path: PathBuf) -> Result<Vec<u16>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let tools = state.tools()?;
+        let info = state.clip_if(&path)?;
+        if let Ok(cache_path) = cache_file(&app, "waveforms", &info.path, "bin") {
+            if let Some(peaks) = preview::load_cached_waveform(&cache_path) {
+                return Ok(peaks);
+            }
+            let peaks = preview::waveform(&tools, &info)?;
+            if !peaks.is_empty() {
+                let _ = preview::save_cached_waveform(&cache_path, &peaks);
+            }
+            return Ok(peaks);
+        }
+        preview::waveform(&tools, &info)
+    })
+    .await
+    .map_err(|e| EngineError::InvalidRequest(e.to_string()))?
 }
 
 /// Render one clipboard file with the same planner and size checks as Export.
@@ -235,54 +514,236 @@ pub async fn waveform(state: State<'_, AppState>, path: PathBuf) -> Result<Vec<u
 #[tauri::command]
 pub async fn prepare_clip(
     app: AppHandle,
-    state: State<'_, AppState>,
     path: PathBuf,
     mut request: ExportRequest,
 ) -> Result<PathBuf> {
-    let ((jobs, tools), cancel) = state.begin_export(|| {
-        let tools = state.tools()?;
-        let mut info = state.clip_if(&path)?;
-        if matches!(request.mode, plan::Mode::Original) {
-            info.keyframes = state.ensure_keyframes(&tools, &path)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        if request.sections.len() != 1 {
+            let ((jobs, tools), cancel) = state.begin_export(|| {
+                let tools = state.tools()?;
+                let mut info = state.clip_if(&path)?;
+                if matches!(request.mode, plan::Mode::Original) {
+                    info.keyframes = state.ensure_keyframes(Some(&app), &tools, &path)?;
+                }
+                request.out_dir = clip_cache(&app)?;
+                std::fs::create_dir_all(&request.out_dir)?;
+                let jobs = plan::plan_copy(&info, &request, state.wait_encoder(&app, &tools), &|p| p.exists())?;
+                Ok((jobs, tools))
+            })?;
+            let result = runner::prepare_file(&tools, jobs, &cancel, &mut |fraction| {
+                let _ = app.emit("clip-progress", fraction);
+            });
+            state.exporting.store(false, std::sync::atomic::Ordering::SeqCst);
+            let output = result?;
+            allow(&app, &output)?;
+            return Ok(output);
         }
-        request.out_dir = clip_cache(&app)?;
-        std::fs::create_dir_all(&request.out_dir)?;
-        let jobs = plan::plan_copy(&info, &request, state.encoder(&tools), &|p| p.exists())?;
-        Ok((jobs, tools))
-    })?;
-    let result = runner::prepare_file(&tools, jobs, &cancel, &mut |fraction| {
-        let _ = app.emit("clip-progress", fraction);
-    });
-    state.exporting.store(false, std::sync::atomic::Ordering::SeqCst);
-    let output = result?;
-    allow(&app, &output)?;
-    Ok(output)
+        let ((job, tools, cache_dir, friendly_name), cancel) = state.begin_export(|| {
+            let tools = state.tools()?;
+            let mut info = state.clip_if(&path)?;
+            if matches!(request.mode, plan::Mode::Original) {
+                info.keyframes = state.ensure_keyframes(Some(&app), &tools, &path)?;
+            }
+            let encoder = state.wait_encoder(&app, &tools);
+            let src_meta = source_fingerprint(&info.path)?;
+            request.out_dir = clip_cache(&app)?;
+            let mut jobs = plan::plan(&info, &request, encoder, &|_| false)?;
+            let job = jobs.remove(0);
+            let key = job.logical_cache_key(src_meta.0, src_meta.1);
+            let cache_dir = prepared_cache_dir(&app, key)?;
+            std::fs::create_dir_all(&cache_dir)?;
+            let friendly_name = job
+                .output
+                .file_name()
+                .map(|n| n.to_os_string())
+                .ok_or_else(|| EngineError::InvalidRequest("invalid clip name".into()))?;
+            Ok((job, tools, cache_dir, friendly_name))
+        })?;
+
+        let target_path = cache_dir.join(&friendly_name);
+        let ext = target_path.extension().and_then(|e| e.to_str()).unwrap_or("mp4");
+
+        // Instant hit: check exact target filename first so we never copy a file onto its own hard link.
+        if target_path.metadata().is_ok_and(|m| m.is_file() && m.len() > 0) {
+            let _ = app.emit("clip-progress", 1.0_f64);
+            state.exporting.store(false, Ordering::SeqCst);
+            allow(&app, &target_path)?;
+            return Ok(target_path);
+        }
+        if let Some(existing) = find_cached_prepared(&cache_dir, ext) {
+            let _ = std::fs::hard_link(&existing, &target_path)
+                .or_else(|_| std::fs::copy(&existing, &target_path).map(|_| ()));
+            let ready_path = if target_path.is_file() { target_path } else { existing };
+            let _ = app.emit("clip-progress", 1.0_f64);
+            state.exporting.store(false, Ordering::SeqCst);
+            allow(&app, &ready_path)?;
+            return Ok(ready_path);
+        }
+
+        // Write into a temp file that preserves the real extension so `is_mp4_family()` keeps `+faststart`.
+        let seq = CACHE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp_path = cache_dir.join(format!(".tmp-{}-{seq}.{ext}", std::process::id()));
+        let mut run_job_spec = job;
+        run_job_spec.output = tmp_path.clone();
+
+        let result = runner::run_job(&tools, &run_job_spec, &cancel, &mut |fraction| {
+            let _ = app.emit("clip-progress", fraction);
+        });
+        state.exporting.store(false, Ordering::SeqCst);
+
+        let finished_tmp = result?;
+        if std::fs::rename(&finished_tmp, &target_path).is_err() {
+            let _ = std::fs::remove_file(&target_path);
+            if let Err(e) = std::fs::rename(&finished_tmp, &target_path) {
+                let _ = std::fs::remove_file(&finished_tmp);
+                return Err(e.into());
+            }
+        }
+        allow(&app, &target_path)?;
+        Ok(target_path)
+    })
+    .await
+    .map_err(|e| EngineError::InvalidRequest(e.to_string()))?
 }
 
 fn clip_cache(app: &AppHandle) -> Result<PathBuf> {
     Ok(app.path().app_cache_dir().map_err(|e| EngineError::InvalidRequest(e.to_string()))?.join("prepared-clips"))
 }
 
-// Clipboard entries refer to files. Keep recent copies available after exit.
+fn prepared_cache_dir(app: &AppHandle, key: u64) -> Result<PathBuf> {
+    Ok(clip_cache(app)?.join(format!("{key:016x}")))
+}
+
+fn find_cached_prepared(cache_dir: &Path, ext: &str) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(cache_dir).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if name_str.starts_with('.') {
+            continue;
+        }
+        let matches_ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case(ext));
+        if matches_ext && entry.metadata().is_ok_and(|m| m.is_file() && m.len() > 0) {
+            return Some(path);
+        }
+    }
+    None
+}
+
+fn copy_cached_to_output(
+    cached_file: &Path,
+    output: &Path,
+    cancel: &CancelFlag,
+    on_progress: &mut dyn FnMut(f64),
+) -> Result<u64> {
+    use std::io::{Read, Write};
+    if cancel.is_cancelled() {
+        return Err(EngineError::Cancelled);
+    }
+    runner::claim(output)?;
+    let copy_res = (|| -> Result<u64> {
+        let mut src = std::fs::File::open(cached_file)?;
+        let total = src.metadata().map(|m| m.len()).unwrap_or(0);
+        let mut dst = std::fs::OpenOptions::new().write(true).truncate(true).open(output)?;
+        let mut buf = vec![0u8; 1024 * 1024];
+        let mut copied = 0u64;
+        loop {
+            if cancel.is_cancelled() {
+                return Err(EngineError::Cancelled);
+            }
+            let n = src.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            dst.write_all(&buf[..n])?;
+            copied += n as u64;
+            if total > 0 {
+                on_progress((copied as f64 / total as f64).min(1.0));
+            }
+        }
+        dst.flush()?;
+        if cancel.is_cancelled() {
+            return Err(EngineError::Cancelled);
+        }
+        Ok(copied)
+    })();
+    if copy_res.is_err() {
+        let _ = std::fs::remove_file(output);
+    }
+    copy_res
+}
+
+fn encoder_cache_path(app: &AppHandle) -> Option<PathBuf> {
+    app.path().app_cache_dir().ok().map(|d| d.join("encoder.json"))
+}
+
+fn detect_and_cache_encoder(app: &AppHandle, tools: &Tools) -> Encoder {
+    let cache = encoder_cache_path(app);
+    if let Some(ref p) = cache {
+        if let Some(enc) = encoder::load_cached(p, tools) {
+            return enc;
+        }
+    }
+    let enc = encoder::detect(tools);
+    if enc.is_hardware() {
+        if let Some(ref p) = cache {
+            let _ = encoder::save_cached(p, tools, enc);
+        }
+    }
+    enc
+}
+
+// Clipboard entries refer to files. Keep recent copies available after exit, and prune old
+// flat files plus expired hash subdirectories on startup.
 fn expire_clips(dir: &Path) {
-    let Ok(files) = std::fs::read_dir(dir) else { return };
-    for file in files.flatten() {
-        let Ok(meta) = file.metadata() else { continue };
-        let Ok(modified) = meta.modified() else { continue };
-        if meta.is_file() && modified.elapsed().is_ok_and(|age| age.as_secs() > 7 * 86400) {
-            let _ = std::fs::remove_file(file.path());
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else { continue };
+        if meta.is_file() {
+            let expired = meta.modified().ok().and_then(|m| m.elapsed().ok()).is_some_and(|age| age.as_secs() > 7 * 86400);
+            if expired {
+                let _ = std::fs::remove_file(&path);
+            }
+        } else if meta.is_dir() {
+            expire_clips(&path);
+            if std::fs::read_dir(&path).ok().is_some_and(|mut it| it.next().is_none()) {
+                let _ = std::fs::remove_dir(&path);
+            }
         }
     }
 }
 
-/// Find ffmpeg and test the graphics-card encoders while the window opens,
-/// so the first clip doesn't wait for it.
+/// Find ffmpeg, load or detect the graphics-card encoder, and pre-probe any CLI clip
+/// while the window opens so the first clip opens immediately.
 pub fn warm_up(app: &AppHandle) {
-    if let Ok(dir) = clip_cache(app) { expire_clips(&dir); }
-    let state = app.state::<AppState>();
-    if let Ok(tools) = state.tools() {
-        state.encoder(&tools);
+    if let Ok(dir) = clip_cache(app) {
+        expire_clips(&dir);
     }
+    if let Ok(cache_root) = app.path().app_cache_dir() {
+        expire_clips(&cache_root.join("proxies"));
+    }
+    let state = app.state::<AppState>();
+    let Ok(tools) = state.tools() else { return };
+
+    // Pre-probe "Open in shrink" CLI argument in parallel with WebView2 startup.
+    if let Some(cli_file) = initial_file() {
+        let app_probe = app.clone();
+        let tools_probe = tools.clone();
+        std::thread::spawn(move || {
+            if let Ok(info) = probe::probe_quick(&tools_probe, Path::new(&cli_file)) {
+                app_probe.state::<AppState>().store_preprobed(info);
+            }
+        });
+    }
+
+    // Load cached encoder immediately or detect asynchronously without blocking `open_clip`.
+    let _ = state.wait_encoder(app, &tools);
 }
 
 #[tauri::command]
@@ -291,20 +752,78 @@ pub fn cancel_export(state: State<'_, AppState>) {
 }
 
 /// A playable copy for clips the built-in player can't decode. Progress arrives
-/// as `proxy-progress` (0..1). Reused when it already exists.
+/// as `proxy-progress` ({ path, fraction }). Reused when it already exists.
+/// Playable 8-bit 4:2:0 H.264 inside MKV/FLV/TS remuxes losslessly (~30x faster) unless
+/// `force_transcode` is set or the remux itself fails (in which case it falls back to transcoding).
 #[tauri::command]
-pub async fn make_proxy(app: AppHandle, state: State<'_, AppState>) -> Result<PathBuf> {
-    let tools = state.tools()?;
-    let info = state.clip()?;
-    let out = cache_file(&app, "proxies", &info.path, "mp4")?;
-    if !out.is_file() {
-        let job = preview::proxy_job(&info, &out, state.encoder(&tools));
-        runner::run_job(&tools, &job, &CancelFlag::new(), &mut |f| {
-            let _ = app.emit("proxy-progress", f);
-        })?;
+pub async fn make_proxy(app: AppHandle, force_transcode: Option<bool>) -> Result<PathBuf> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let tools = state.tools()?;
+        let info = state.clip()?;
+        let cancel = state.start_proxy_cancel();
+        let try_remux = !force_transcode.unwrap_or(false) && preview::can_remux_for_preview(&info);
+
+        if try_remux {
+            let remux_out = cache_file(&app, "proxies", &info.path, "remux.mp4")?;
+            if remux_out.is_file() {
+                allow(&app, &remux_out)?;
+                return Ok(remux_out);
+            }
+            match build_proxy_file(&app, &tools, &info, &remux_out, true, None, &cancel) {
+                Ok(()) => {
+                    allow(&app, &remux_out)?;
+                    return Ok(remux_out);
+                }
+                Err(EngineError::Cancelled) => return Err(EngineError::Cancelled),
+                Err(_) => {
+                    // Remux failed (e.g. unsupported container timestamps or stream quirks);
+                    // fall back transparently to a transcoded H.264 proxy.
+                    let _ = app.emit("proxy-progress", ProxyProgress { path: info.path.clone(), fraction: 0.0 });
+                }
+            }
+        }
+
+        let out = cache_file(&app, "proxies", &info.path, "transcode.mp4")?;
+        if !out.is_file() {
+            let enc = state.wait_encoder(&app, &tools);
+            build_proxy_file(&app, &tools, &info, &out, false, Some(enc), &cancel)?;
+        }
+        allow(&app, &out)?;
+        Ok(out)
+    })
+    .await
+    .map_err(|e| EngineError::InvalidRequest(e.to_string()))?
+}
+
+fn build_proxy_file(
+    app: &AppHandle,
+    tools: &Tools,
+    info: &ClipInfo,
+    out: &Path,
+    remux: bool,
+    enc: Option<Encoder>,
+    cancel: &CancelFlag,
+) -> Result<()> {
+    let seq = CACHE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = out.with_file_name(format!(".proxy-tmp-{}-{seq}.mp4", std::process::id()));
+    let job = if remux {
+        preview::proxy_remux_job(info, &tmp)
+    } else {
+        preview::proxy_job(info, &tmp, enc.unwrap_or(Encoder::X264))
+    };
+    let proxy_src = info.path.clone();
+    runner::run_job(tools, &job, cancel, &mut |fraction| {
+        let _ = app.emit("proxy-progress", ProxyProgress { path: proxy_src.clone(), fraction });
+    })?;
+    if std::fs::rename(&tmp, out).is_err() {
+        let _ = std::fs::remove_file(out);
+        if let Err(e) = std::fs::rename(&tmp, out) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e.into());
+        }
     }
-    allow(&app, &out)?;
-    Ok(out)
+    Ok(())
 }
 
 /// The file passed on the command line ("Open in shrink").
@@ -332,16 +851,29 @@ pub fn set_settings(app: AppHandle, settings: Settings) -> std::result::Result<(
     settings::save(&settings_path(&app)?, &settings).map_err(|e| e.to_string())
 }
 
-/// Async so an unreachable network path can't freeze the window while Windows gives up on it.
+/// Offloaded so an unreachable network path can't freeze the window or starve Tokio workers.
 #[tauri::command]
 pub async fn folder_exists(path: String) -> bool {
-    Path::new(&path).is_dir()
+    tauri::async_runtime::spawn_blocking(move || Path::new(&path).is_dir())
+        .await
+        .unwrap_or(false)
 }
 
 fn allow(app: &AppHandle, path: &Path) -> Result<()> {
     app.asset_protocol_scope()
         .allow_file(path)
         .map_err(|e| EngineError::InvalidRequest(e.to_string()))
+}
+
+fn source_fingerprint(source: &Path) -> Result<(u64, u128)> {
+    let meta = std::fs::metadata(source)?;
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    Ok((meta.len(), mtime))
 }
 
 /// `<app cache>/<kind>/<hash of path, size, mtime>.<ext>`
@@ -376,6 +908,7 @@ mod tests {
             height: 1080,
             fps: 60.0,
             video_codec: "h264".into(),
+            pix_fmt: "yuv420p".into(),
             audio_tracks: vec![],
             keyframes: vec![],
             start_time: 0.0,
@@ -415,7 +948,7 @@ mod tests {
             Ok(())
         });
         assert!(matches!(r, Err(EngineError::Cancelled)));
-        assert!(!state.exporting.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(!state.exporting.load(Ordering::SeqCst));
         // the next export starts with a fresh flag
         let (_, cancel) = state.begin_export(|| Ok(())).unwrap();
         assert!(!cancel.is_cancelled());
@@ -428,9 +961,41 @@ mod tests {
         let state = AppState::default();
         let _running = state.begin_export(|| Ok(())).unwrap();
         assert!(matches!(state.begin_export(|| Ok(())), Err(EngineError::InvalidRequest(_))));
-        state.exporting.store(false, std::sync::atomic::Ordering::SeqCst);
+        state.exporting.store(false, Ordering::SeqCst);
         let r: Result<((), CancelFlag)> = state.begin_export(|| Err(EngineError::InvalidRequest("no clip is open".into())));
         assert!(r.is_err());
-        assert!(!state.exporting.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(!state.exporting.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn prepared_cache_ignores_temp_files_and_finds_matching_extension() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(".tmp-1.mp4"), b"partial").unwrap();
+        assert!(find_cached_prepared(dir.path(), "mp4").is_none());
+
+        let friendly = dir.path().join("Replay 1 - clip 2.mp4");
+        std::fs::write(&friendly, b"ready-video").unwrap();
+        assert_eq!(find_cached_prepared(dir.path(), "mp4"), Some(friendly));
+        assert!(find_cached_prepared(dir.path(), "mkv").is_none());
+    }
+
+    #[test]
+    fn cached_copy_respects_cancel_and_removes_partial_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("cached.mp4");
+        let dst = dir.path().join("out.mp4");
+        // 3 MiB source spans multiple 1 MiB copy chunks
+        std::fs::write(&src, vec![0xABu8; 3 * 1024 * 1024]).unwrap();
+
+        let cancel = CancelFlag::new();
+        let c = cancel.clone();
+        let r = copy_cached_to_output(&src, &dst, &cancel, &mut |_| c.cancel());
+        assert!(matches!(r, Err(EngineError::Cancelled)), "{r:?}");
+        assert!(!dst.exists(), "cancelled cached copy must delete partial output");
+
+        // Fresh copy without cancel completes with full byte count
+        let ok = copy_cached_to_output(&src, &dst, &CancelFlag::new(), &mut |_| {}).unwrap();
+        assert_eq!(ok, 3 * 1024 * 1024);
+        assert!(dst.is_file());
     }
 }
