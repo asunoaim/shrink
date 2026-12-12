@@ -215,7 +215,7 @@ fn combined_shrink_supports_muted_clips_and_cancellation() {
     use shrink_lib::engine::runner::prepare_file;
     let dir = common::out_dir();
     let mode = Mode::Shrink { target_bytes: 300 * KIB, format: None };
-    let jobs = jobs_for(&common::fixture_two_tracks(), dir.path(), &[(0.2, 1.4), (5.5, 7.0)], mode, &[], Encoder::X264);
+    let jobs = combined_jobs(dir.path(), mode, &[]).unwrap();
     let tools = common::tools();
     let cancel = CancelFlag::new();
     let result = prepare_file(&tools, jobs.clone(), &cancel, &mut |_| cancel.cancel());
@@ -225,4 +225,40 @@ fn combined_shrink_supports_muted_clips_and_cancellation() {
     let info = probe(&tools, &file).unwrap();
     assert!(info.audio_tracks.is_empty());
     assert!((info.duration - 2.7).abs() < 0.1);
+    assert!(info.size_bytes <= 300 * KIB);
+}
+
+fn combined_jobs(dir: &Path, mode: Mode, audio: &[usize]) -> Result<Vec<ExportJob>, EngineError> {
+    let info = probe(&common::tools(), &common::fixture_two_tracks()).unwrap();
+    let req = ExportRequest {
+        sections: vec![
+            Section { start: 5.5, end: 7.0, number: None },
+            Section { start: 0.2, end: 1.4, number: None },
+        ],
+        mode,
+        audio_tracks: audio.to_vec(),
+        out_dir: dir.to_path_buf(),
+    };
+    shrink_lib::engine::plan::plan_copy(&info, &req, Encoder::X264, &|p| p.exists())
+}
+
+#[test]
+fn combined_video_shares_one_limit_including_audio() {
+    let dir = common::out_dir();
+    let tools = common::tools();
+    let format = shrink_lib::engine::quality::Format { width: 320, height: 180, fps: 30.0 };
+    for tracks in [&[0][..], &[0, 1][..]] {
+        let mode = Mode::Shrink { target_bytes: 180 * KIB, format: Some(format) };
+        let jobs = combined_jobs(dir.path(), mode, tracks).unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].start, 0.2);
+        let file = shrink_lib::engine::runner::prepare_file(&tools, jobs, &CancelFlag::new(), &mut |_| {}).unwrap();
+        let info = probe(&tools, &file).unwrap();
+        assert!(info.size_bytes <= 180 * KIB);
+        assert_eq!(info.audio_tracks.len(), 1);
+        assert_eq!(info.height, 180);
+        assert!((info.duration - 2.7).abs() < 0.1);
+    }
+    let tiny = Mode::Shrink { target_bytes: 60 * KIB, format: None };
+    assert!(matches!(combined_jobs(dir.path(), tiny, &[0]), Err(EngineError::InvalidRequest(_))));
 }

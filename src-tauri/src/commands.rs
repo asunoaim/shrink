@@ -247,7 +247,7 @@ pub async fn prepare_clip(
         }
         request.out_dir = clip_cache(&app)?;
         std::fs::create_dir_all(&request.out_dir)?;
-        let jobs = plan::plan(&info, &request, state.encoder(&tools), &|p| p.exists())?;
+        let jobs = plan::plan_copy(&info, &request, state.encoder(&tools), &|p| p.exists())?;
         Ok((jobs, tools))
     })?;
     let result = runner::prepare_file(&tools, jobs, &cancel, &mut |fraction| {
