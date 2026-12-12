@@ -7,6 +7,7 @@
     duration,
     currentTime,
     onseek,
+    onscrub,
     activeId,
     peaks,
     thumbs,
@@ -19,6 +20,7 @@
     duration: number;
     currentTime: number;
     onseek: (t: number) => void;
+    onscrub?: (t: number) => void;
     activeId?: number;
     peaks: number[];
     thumbs: string | null;
@@ -36,14 +38,101 @@
     | { kind: "resize"; id: number; edge: Edge };
 
   let track: HTMLDivElement | undefined = $state();
+  let waveCanvas: HTMLCanvasElement | undefined = $state();
+  let trackRect: DOMRect | null = null;
+  let trackWidth = $state(0);
   let drag: Drag | null = $state(null);
   /** Time under the mouse, for the hover preview line. */
   let hover: number | null = $state(null);
+  let scrubRaf = 0;
+  let queuedScrubTime: number | null = null;
 
   const pct = (t: number) => `${(t / duration) * 100}%`;
   const ticks = $derived(tickTimes(duration));
   const peakMax = $derived(Math.max(1, ...peaks));
   const list = $derived(numbered(sections));
+
+  // Cache track bounds on resize so pointermove never forces synchronous layout reflow.
+  $effect(() => {
+    const el = track;
+    if (!el) return;
+    const update = () => {
+      trackRect = el.getBoundingClientRect();
+      trackWidth = trackRect.width;
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+      if (scrubRaf) {
+        cancelAnimationFrame(scrubRaf);
+        scrubRaf = 0;
+      }
+    };
+  });
+
+  // Render all 320 waveform bars on one HiDPI canvas instead of 320 DOM nodes.
+  $effect(() => {
+    const canvas = waveCanvas;
+    if (!canvas || !peaks.length || trackWidth <= 0) return;
+    const rect = canvas.getBoundingClientRect();
+    const cssW = Math.max(1, rect.width || trackWidth);
+    const cssH = Math.max(1, rect.height || 58);
+    const dpr = Math.min(window.devicePixelRatio || 1, 3);
+    const pxW = Math.round(cssW * dpr);
+    const pxH = Math.round(cssH * dpr);
+    if (canvas.width !== pxW || canvas.height !== pxH) {
+      canvas.width = pxW;
+      canvas.height = pxH;
+    }
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, cssW, cssH);
+
+    const style = getComputedStyle(canvas);
+    const color = style.color || style.getPropertyValue("--muted").trim();
+    const padTop = 16;
+    const padBottom = 4;
+    const innerH = Math.max(4, cssH - padTop - padBottom);
+    const n = peaks.length;
+    const gap = cssW < n * 2 ? 0 : 1;
+    const barW = Math.max(1, (cssW - gap * (n - 1)) / n);
+
+    ctx.fillStyle = color;
+    ctx.globalAlpha = 0.8;
+    for (let i = 0; i < n; i++) {
+      const ratio = Math.max(0.04, Math.sqrt(peaks[i] / peakMax));
+      const h = innerH * ratio;
+      const x = i * (barW + gap);
+      const y = padTop + (innerH - h) / 2;
+      ctx.fillRect(x, y, barW, h);
+    }
+    ctx.globalAlpha = 1;
+  });
+
+  function scheduleScrub(t: number) {
+    queuedScrubTime = t;
+    if (scrubRaf) return;
+    scrubRaf = requestAnimationFrame(() => {
+      scrubRaf = 0;
+      if (queuedScrubTime !== null) {
+        const next = queuedScrubTime;
+        queuedScrubTime = null;
+        (onscrub ?? onseek)(next);
+      }
+    });
+  }
+
+  function flushExactSeek(t: number) {
+    queuedScrubTime = null;
+    if (scrubRaf) {
+      cancelAnimationFrame(scrubRaf);
+      scrubRaf = 0;
+    }
+    onseek(t);
+  }
 
   function tickTimes(d: number): number[] {
     const steps = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600];
@@ -54,29 +143,32 @@
   }
 
   function timeAt(e: PointerEvent): number {
-    const r = track!.getBoundingClientRect();
+    const r = trackRect ?? track!.getBoundingClientRect();
     return Math.min(duration, Math.max(0, ((e.clientX - r.left) / r.width) * duration));
   }
 
   function begin(e: PointerEvent, d: Drag) {
     if (e.button !== 0) return;
     e.stopPropagation();
+    if (track) trackRect = track.getBoundingClientRect();
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     drag = d;
   }
 
   function onScrubDown(e: PointerEvent) {
     begin(e, { kind: "scrub" });
-    onseek(timeAt(e));
+    scheduleScrub(timeAt(e));
   }
 
   function onTrackDown(e: PointerEvent) {
+    if (track) trackRect = track.getBoundingClientRect();
     const t = timeAt(e);
     begin(e, { kind: "draw", from: t, to: t, x0: e.clientX, moved: false });
   }
 
   function onSectionDown(e: PointerEvent, s: Section) {
     selected = s.id;
+    if (track) trackRect = track.getBoundingClientRect();
     begin(e, { kind: "move", id: s.id, t0: timeAt(e), base: sections, x0: e.clientX, moved: false });
   }
 
@@ -98,7 +190,7 @@
     if (!drag) return;
     switch (drag.kind) {
       case "scrub":
-        onseek(t);
+        scheduleScrub(t);
         break;
       case "draw":
         drag.to = t;
@@ -111,14 +203,16 @@
         break;
       case "resize":
         sections = resizeSection(sections, drag.id, drag.edge, t, duration);
-        onseek(t);
+        scheduleScrub(t);
         break;
     }
   }
 
   function onUp(e: PointerEvent) {
     if (!drag) return;
-    if (drag.kind === "draw") {
+    if (drag.kind === "scrub" || drag.kind === "resize") {
+      flushExactSeek(timeAt(e));
+    } else if (drag.kind === "draw") {
       if (drag.moved) {
         const before = sections.length;
         sections = addSection(sections, drag.from, drag.to, duration);
@@ -158,9 +252,7 @@
 
   <div class="track" bind:this={track} role="presentation" onpointerdown={onTrackDown}>
     {#if peaks.length}
-      <div class="wave" aria-hidden="true">
-        {#each peaks as peak}<i style:height={Math.max(4, Math.sqrt(peak / peakMax) * 100) + "%"}></i>{/each}
-      </div>
+      <canvas class="wave" bind:this={waveCanvas} aria-hidden="true"></canvas>
     {:else}
       <div class="strip" style:background-image={thumbs ? `url("${thumbs}")` : "none"}></div>
     {/if}
@@ -264,19 +356,13 @@
   .wave {
     position: absolute;
     inset: 0;
-    display: flex;
-    align-items: center;
-    gap: 1px;
+    width: 100%;
+    height: 100%;
+    display: block;
     background: var(--panel);
+    color: var(--muted);
     border-radius: var(--r-sm);
-    padding: var(--s4) 0 var(--s1);
-    overflow: hidden;
-  }
-  .wave i {
-    flex: 1;
-    background: var(--muted);
-    opacity: 0.8;
-    border-radius: var(--r-sm);
+    pointer-events: none;
   }
   .strip {
     position: absolute;
