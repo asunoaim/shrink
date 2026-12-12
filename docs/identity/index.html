@@ -313,6 +313,22 @@
     .roll .copy-action {
       flex: 1;
     }
+    #copy span {
+      display: grid;
+    }
+    #copy span::after {
+      content: "Copied";
+      visibility: hidden;
+    }
+    #copy span::after,
+    #copy b {
+      grid-area: 1/1;
+      font-weight: inherit;
+    }
+    #copy:not(.copied) .checkmark,
+    #copy.copied .sheets {
+      display: none;
+    }
     #copy[aria-busy="true"] {
       background: var(--well);
       color: var(--ink);
@@ -993,9 +1009,12 @@
               title="Prepare the selected clip for pasting"
             >
               <svg viewBox="0 0 24 24">
-                <rect x="8" y="8" width="13" height="13" rx="2" />
-                <path d="M15 5V3H3v12h2" /></svg
-              ><span>Copy</span></button
+                <path class="checkmark" d="m4 12 5 5L20 6" />
+                <g class="sheets">
+                  <rect x="8" y="8" width="13" height="13" rx="2" />
+                  <path d="M15 5V3H3v12h2" />
+                </g></svg
+              ><span><b>Copy</b></span></button
             ><progress
               hidden
               id="copyProgress"
@@ -1065,7 +1084,9 @@
       $("#head").style.left = "calc(" + pos / 1.2 + "% - 1px)";
     }
     function choose(i) {
-      selected = (i + clips.length) % clips.length;
+      const next = (i + clips.length) % clips.length;
+      if (next !== selected) resetCopy();
+      selected = next;
       seek(clips[selected][0]);
       draw();
     }
@@ -1153,6 +1174,7 @@
           "Choose another point",
           "Keep this sample highlight between its neighbors and at least five seconds long.",
         );
+      if (clips[selected][edge] !== t) resetCopy();
       clips[selected][edge] = t;
       seek(t);
       draw();
@@ -1168,10 +1190,33 @@
     const copyButton = $("#copy"),
       notice = $("#notice");
     const copyProgress = $("#copyProgress");
-    let clearNotice;
+    let clearNotice, progressTimer, finishTimer;
+    function setCopied(copied) {
+      const label = copied ? "Copied" : "Copy";
+      copyButton.classList.toggle("copied", copied);
+      $("#copy b").textContent = label;
+      copyButton.setAttribute("aria-label", label);
+      copyButton.title = copied
+        ? "Copy the selected clip again"
+        : "Prepare the selected clip for pasting";
+    }
+    function stopProgress() {
+      clearInterval(progressTimer);
+      copyProgress.hidden = true;
+      copyButton.removeAttribute("aria-busy");
+      copyButton.removeAttribute("aria-disabled");
+      notice.classList.remove("pending");
+    }
+    function resetCopy() {
+      clearTimeout(finishTimer);
+      clearTimeout(clearNotice);
+      stopProgress();
+      notice.textContent = "";
+      setCopied(false);
+    }
     copyButton.onclick = () => {
       if (copyButton.getAttribute("aria-disabled") === "true") return;
-      clearTimeout(clearNotice);
+      resetCopy();
       const clip = "Clip " + pad(selected + 1);
       const size = $("select").value;
       const original = size === "Original quality";
@@ -1180,7 +1225,7 @@
 
       notice.classList.toggle("pending", !original);
       const duration = original ? 650 : 3000;
-      let progressTimer;
+
       if (!original) {
         const started = performance.now();
         copyButton.setAttribute("aria-busy", "true");
@@ -1204,12 +1249,9 @@
         size +
         " · " +
         audio;
-      setTimeout(() => {
-        clearInterval(progressTimer);
-        copyProgress.hidden = true;
-        copyButton.removeAttribute("aria-busy");
-        notice.classList.remove("pending");
-        copyButton.removeAttribute("aria-disabled");
+      finishTimer = setTimeout(() => {
+        stopProgress();
+        setCopied(true);
         notice.textContent = "Demo · " + clip + " ready to paste · Ctrl+V";
         clearNotice = setTimeout(() => (notice.textContent = ""), 4000);
       }, duration);
@@ -1289,8 +1331,10 @@
       updateQuality();
       if (!$("#comparison").hidden) divider.focus();
     };
-    $("select").onchange = updateQuality;
-    $("#audio").onchange = updateQuality;
+    $("select").onchange = $("#audio").onchange = () => {
+      resetCopy();
+      updateQuality();
+    };
     document.onkeydown = (e) => {
       if (
         dialog.open ||
