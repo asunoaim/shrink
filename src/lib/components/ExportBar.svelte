@@ -38,11 +38,11 @@
     chosenFormat?: Format | null;
     selectedTracks?: number[];
     active?: { number: number; start: number; end: number };
-    job: "copy" | "compare" | null;
+    job: "copy" | "combine" | "compare" | null;
     fraction: number;
-    copied: boolean;
+    copied: "copy" | "combine" | null;
     comparing: boolean;
-    onprepare: (action: "copy" | "compare") => void;
+    onprepare: (action: "copy" | "combine" | "compare") => void;
     onstop: () => void;
     advice: SizeAdvice | null;
     source: Format;
@@ -250,6 +250,16 @@
       <button class="btn ghost" disabled={!count || !!job} onclick={onexport}>
         {count > 1 ? "Export " + count + " clips" : "Export"}
       </button>
+      {#if count > 1}
+        <button
+          class="btn ghost"
+          disabled={!!job}
+          onclick={() => onprepare("combine")}
+          title={`Copy all ${count} clips as one video in timeline order${mode === "shrink" ? " (size per clip)" : ""}`}
+        >
+          {job === "combine" ? "Combining " + percent + "%" : copied === "combine" ? "Combined and copied" : "Combine and copy"}
+        </button>
+      {/if}
       <button
         class="btn copy"
         class:working={job === "copy"}
@@ -262,10 +272,10 @@
           {#if mode === "shrink"}<progress value={fraction} max="1" aria-label="Compression"></progress>{/if}
         {:else}
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            {#if copied}<path d="m4 12 5 5L20 6" />{:else}<rect x="8" y="8" width="13" height="13" rx="2" /><path
+            {#if copied === "copy"}<path d="m4 12 5 5L20 6" />{:else}<rect x="8" y="8" width="13" height="13" rx="2" /><path
                 d="M15 5V3H3v12h2"
               />{/if}
-          </svg>{copied ? "Copied" : "Copy"}
+          </svg>{copied === "copy" ? "Copied" : "Copy"}
         {/if}
       </button>
     </div>
@@ -719,7 +729,7 @@
     white-space: pre-wrap;
     margin: var(--s1) 0 var(--s2);
   }
-  @media (max-width: 1000px) { /* geometry */
+  @media (max-width: 1100px) { /* geometry */
     /* geometry */
     .format {
       display: none;
