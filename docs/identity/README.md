@@ -24,7 +24,7 @@ The [scalable mark](shrink.svg) redraws the [original orange sketch](shrink.png)
 
 ## Copy or export
 
-Copy prepares only the selected clip in either layout. It uses the current size and audio settings. During simulated compression, the Copy button shows a percentage and a progress bar. Original quality skips compression. The demo leaves your files and clipboard untouched. The delay illustrates the sequence. Actual compression time depends on the clip and computer.
+Copy prepares only the selected clip in either layout. It uses the current size and audio settings. During simulated compression, the Copy button shows a percentage and a progress bar. Original quality skips compression. The button reads Copied until you change the selected clip, trim points, size or audio. These edits also cancel a pending copy in the demo. Playback and comparison leave the status alone. The demo leaves your files and clipboard untouched. The delay illustrates the sequence. Actual compression time depends on the clip and computer.
 
 Export saves the selected clip in Cut or all highlights in Roll. You can also choose to copy the exported files.
 
