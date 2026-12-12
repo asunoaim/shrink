@@ -101,6 +101,7 @@
   let chosenFormat: Format | null = $state(null);
   let selectedTracks: number[] = $state([]);
   let advice: SizeAdvice | null = $state(null);
+  let combinedAdvice: SizeAdvice | null = $state(null);
   let adviceTicket = 0;
 
   // export run
@@ -125,7 +126,7 @@
   const active = $derived(
     orderedCuts.find((c) => c.id === selected) ?? (orderedCuts.length === 1 ? orderedCuts[0] : undefined),
   );
-  let job = $state<"copy" | "compare" | null>(null);
+  let job = $state<"copy" | "combine" | "compare" | null>(null);
   let jobKey = "";
   let fraction = $state(0);
   let preparedMap = $state<Record<string, string>>({});
@@ -139,15 +140,22 @@
       : "",
   );
   const prepared = $derived(activeCutKey ? (preparedMap[activeCutKey] ?? "") : "");
-  const copied = $derived(!!activeCutKey && copiedKey === activeCutKey);
+  const combinedKey = $derived(
+    info && orderedCuts.length > 1
+      ? JSON.stringify([info.path, orderedCuts, mode, targetMb, chosenFormat, selectedTracks])
+      : "",
+  );
+  const copied = $derived(copiedKey && copiedKey === combinedKey ? "combine" :
+    copiedKey && copiedKey === activeCutKey ? "copy" : null);
   const comparing = $derived(!!activeCutKey && comparingKey === activeCutKey);
 
   // Playback and seeking do not change the prepared file; switching clips preserves prior cache entries.
   $effect(() => {
     const key = activeCutKey;
+    const pendingKey = job === "combine" ? combinedKey : key;
     untrack(() => {
       if (comparingKey && comparingKey !== key) comparingKey = "";
-      if (job && jobKey !== key) {
+      if (job && jobKey !== pendingKey) {
         revision++;
         void cancelExport().catch(() => {});
       }
@@ -169,14 +177,17 @@
     if (job) void cancelExport().catch(() => {});
   }
 
-  async function prepare(action: "copy" | "compare") {
+  async function prepare(action: "copy" | "combine" | "compare") {
     if (action === "compare" && comparing) {
       comparingKey = "";
       return;
     }
-    if (!active || !info || loading || job || picking || phase !== "idle") return;
-    const cut = active;
-    const key = activeCutKey;
+    if (!info || loading || job || picking || phase !== "idle") return;
+    const combine = action === "combine";
+    const cuts = combine ? orderedCuts : active ? [active] : [];
+    if (cuts.length < (combine ? 2 : 1)) return;
+    const cut = cuts[0];
+    const key = combine ? combinedKey : activeCutKey;
     const version = revision;
     error = "";
     job = action;
@@ -186,7 +197,7 @@
       const file =
         preparedMap[key] ||
         (await prepareClip(info.path, {
-          sections: [{ start: cut.start, end: cut.end, number: cut.number }],
+          sections: cuts.map(({ start, end, number }) => ({ start, end, number })),
           mode:
             mode === "original"
               ? { kind: "original" }
@@ -194,11 +205,11 @@
           audioTracks: selectedTracks,
           outDir: "",
         }));
-      if (revision !== version || activeCutKey !== key) return;
+      if (revision !== version || (combine ? combinedKey : activeCutKey) !== key) return;
       preparedMap = { ...preparedMap, [key]: file };
-      if (action === "copy") {
+      if (action !== "compare") {
         await copyToClipboard([file]);
-        if (revision === version && activeCutKey === key) copiedKey = key;
+        if (revision === version && (combine ? combinedKey : activeCutKey) === key) copiedKey = key;
       } else {
         player?.pause();
         player?.seek(currentTime >= cut.start && currentTime < cut.end ? currentTime : cut.start);
@@ -238,11 +249,20 @@
     const bytes = mbToBytes(targetMb);
     const ticket = ++adviceTicket;
     if (!info || len <= 0) {
+      combinedAdvice = null;
       advice = null;
       return;
     }
+    const total = sections.length > 1 ? sections.reduce((sum, s) => sum + (s.end - s.start), 0) : 0;
     const raf = requestAnimationFrame(() => {
       if (ticket !== adviceTicket) return;
+      if (total) {
+        sizeAdvice(total, bytes, hasAudio)
+          .then((a) => ticket === adviceTicket && (combinedAdvice = a))
+          .catch(() => ticket === adviceTicket && (combinedAdvice = null));
+      } else {
+        combinedAdvice = null;
+      }
       sizeAdvice(len, bytes, hasAudio)
         .then((a) => ticket === adviceTicket && (advice = a))
         .catch(() => ticket === adviceTicket && (advice = null));
@@ -252,8 +272,8 @@
 
   // a remembered or earlier target can be bigger than these sections can use
   $effect(() => {
-    if (!advice) return;
-    const c = clampTarget(targetMb, bytesToMb(advice.sliderMinBytes), bytesToMb(advice.sliderMaxBytes));
+    if (!advice || (sections.length > 1 && !combinedAdvice)) return;
+    const c = clampTarget(targetMb, bytesToMb(advice.sliderMinBytes), bytesToMb((combinedAdvice ?? advice).sliderMaxBytes));
     if (c !== targetMb) targetMb = c;
   });
 
@@ -735,6 +755,7 @@
         bind:chosenFormat
         bind:selectedTracks
         {advice}
+        {combinedAdvice}
         {active}
         {job}
         {fraction}

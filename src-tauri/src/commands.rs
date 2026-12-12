@@ -509,20 +509,36 @@ pub async fn waveform(app: AppHandle, path: PathBuf) -> Result<Vec<u16>> {
     .map_err(|e| EngineError::InvalidRequest(e.to_string()))?
 }
 
-/// Render a single highlight with the same planner and size checks as Export,
-/// stored inside a content-addressed cache directory (`prepared-clips/<hash>/<friendly-name>`)
-/// so clipboard pastes keep the readable clip name and Export reuses it immediately.
+/// Render one clipboard file with the same planner and size checks as Export.
+/// The editor checks that the cut still matches before updating the clipboard.
 #[tauri::command]
 pub async fn prepare_clip(
     app: AppHandle,
     path: PathBuf,
     mut request: ExportRequest,
 ) -> Result<PathBuf> {
-    if request.sections.len() != 1 {
-        return Err(EngineError::InvalidRequest("select one highlight".into()));
-    }
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
+        if request.sections.len() != 1 {
+            let ((jobs, tools), cancel) = state.begin_export(|| {
+                let tools = state.tools()?;
+                let mut info = state.clip_if(&path)?;
+                if matches!(request.mode, plan::Mode::Original) {
+                    info.keyframes = state.ensure_keyframes(Some(&app), &tools, &path)?;
+                }
+                request.out_dir = clip_cache(&app)?;
+                std::fs::create_dir_all(&request.out_dir)?;
+                let jobs = plan::plan_copy(&info, &request, state.wait_encoder(&app, &tools), &|p| p.exists())?;
+                Ok((jobs, tools))
+            })?;
+            let result = runner::prepare_file(&tools, jobs, &cancel, &mut |fraction| {
+                let _ = app.emit("clip-progress", fraction);
+            });
+            state.exporting.store(false, std::sync::atomic::Ordering::SeqCst);
+            let output = result?;
+            allow(&app, &output)?;
+            return Ok(output);
+        }
         let ((job, tools, cache_dir, friendly_name), cancel) = state.begin_export(|| {
             let tools = state.tools()?;
             let mut info = state.clip_if(&path)?;
