@@ -305,11 +305,65 @@
     .export {
       border-color: var(--line);
     }
+
+    .copy-action {
+      position: relative;
+      display: flex;
+    }
+    .roll .copy-action {
+      flex: 1;
+    }
+    #copy[aria-busy="true"] {
+      background: var(--well);
+      color: var(--ink);
+    }
+    #copy[aria-busy="true"] > * {
+      visibility: hidden;
+    }
+    #copy[aria-busy="true"]::before {
+      content: attr(data-percent);
+      position: absolute;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      padding-bottom: 4px;
+      font-variant-numeric: tabular-nums;
+    }
+    #copyProgress {
+      position: absolute;
+      bottom: 5px;
+      left: 8px;
+      width: calc(100% - 16px);
+      height: 3px;
+      appearance: none;
+      border: 0;
+      border-radius: 3px;
+      overflow: hidden;
+      background: var(--line);
+      pointer-events: none;
+    }
+    #copyProgress::-webkit-progress-bar {
+      background: var(--line);
+    }
+    #copyProgress::-webkit-progress-value {
+      background: var(--active);
+      border-radius: 3px;
+    }
+    #copyProgress::-moz-progress-bar {
+      background: var(--active);
+    }
+    #notice.pending {
+      clip-path: inset(50%);
+      height: 1px;
+      width: 1px;
+      overflow: hidden;
+      padding: 0;
+    }
     #copy {
       background: var(--accent);
       color: #102622;
     }
-    #copy:hover {
+    #copy:hover:not([aria-busy]) {
       background: #a0f1df;
     }
     #copy[aria-disabled="true"] {
@@ -387,7 +441,7 @@
       padding-block: 20px;
       gap: 14px;
     }
-    .roll #copy {
+    .roll #copy:not([aria-busy]) {
       background: var(--ink);
       color: var(--bg);
     }
@@ -932,12 +986,24 @@
               <path id="upload" d="M12 15V3m-5 5 5-5 5 5M4 14v6h16v-6" />
             </svg>
           </button>
-          <button id="copy" title="Prepare the selected clip for pasting">
-            <svg viewBox="0 0 24 24">
-              <rect x="8" y="8" width="13" height="13" rx="2" />
-              <path d="M15 5V3H3v12h2" /></svg
-            >Copy
-          </button>
+          <div class="copy-action">
+            <button
+              id="copy"
+              aria-label="Copy"
+              title="Prepare the selected clip for pasting"
+            >
+              <svg viewBox="0 0 24 24">
+                <rect x="8" y="8" width="13" height="13" rx="2" />
+                <path d="M15 5V3H3v12h2" /></svg
+              ><span>Copy</span></button
+            ><progress
+              hidden
+              id="copyProgress"
+              aria-label="Compressing clip for clipboard"
+              max="100"
+              value="0"
+            ></progress>
+          </div>
         </div>
       </footer>
     </div>
@@ -1101,6 +1167,7 @@
 
     const copyButton = $("#copy"),
       notice = $("#notice");
+    const copyProgress = $("#copyProgress");
     let clearNotice;
     copyButton.onclick = () => {
       if (copyButton.getAttribute("aria-disabled") === "true") return;
@@ -1110,6 +1177,25 @@
       const original = size === "Original quality";
       const audio = $("#audio").checked ? "with audio" : "muted";
       copyButton.setAttribute("aria-disabled", "true");
+
+      notice.classList.toggle("pending", !original);
+      const duration = original ? 650 : 3000;
+      let progressTimer;
+      if (!original) {
+        const started = performance.now();
+        copyButton.setAttribute("aria-busy", "true");
+        copyProgress.hidden = false;
+        function updateProgress() {
+          const percent = Math.min(
+            99,
+            Math.floor((100 * (performance.now() - started)) / duration),
+          );
+          copyProgress.value = percent;
+          copyButton.dataset.percent = percent + "%";
+        }
+        updateProgress();
+        progressTimer = setInterval(updateProgress, 50);
+      }
       notice.textContent =
         "Demo · " +
         (original ? "Preparing " : "Compressing ") +
@@ -1118,14 +1204,15 @@
         size +
         " · " +
         audio;
-      setTimeout(
-        () => {
-          copyButton.removeAttribute("aria-disabled");
-          notice.textContent = "Demo · " + clip + " ready to paste · Ctrl+V";
-          clearNotice = setTimeout(() => (notice.textContent = ""), 4000);
-        },
-        original ? 650 : 1800,
-      );
+      setTimeout(() => {
+        clearInterval(progressTimer);
+        copyProgress.hidden = true;
+        copyButton.removeAttribute("aria-busy");
+        notice.classList.remove("pending");
+        copyButton.removeAttribute("aria-disabled");
+        notice.textContent = "Demo · " + clip + " ready to paste · Ctrl+V";
+        clearNotice = setTimeout(() => (notice.textContent = ""), 4000);
+      }, duration);
     };
     $(".export").onclick = () => {
       const batch = location.hash === "#roll";
