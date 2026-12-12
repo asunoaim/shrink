@@ -438,11 +438,14 @@ pub async fn start_export(
             if let Some(cached_file) = cached {
                 let n = job.clip_number;
                 let _ = app.emit("export-event", RunEvent::ClipStarted { clip_number: n, clip_count: count });
-                let outcome = match copy_cached_to_output(&cached_file, &job.output) {
+                let outcome = match copy_cached_to_output(&cached_file, &job.output, &cancel, &mut |fraction| {
+                    let _ = app.emit("export-event", RunEvent::Progress { clip_number: n, fraction });
+                }) {
                     Ok(size_bytes) => {
                         let _ = app.emit("export-event", RunEvent::Progress { clip_number: n, fraction: 1.0 });
                         ClipOutcome::Done { output: job.output.clone(), size_bytes }
                     }
+                    Err(EngineError::Cancelled) => ClipOutcome::Cancelled,
                     Err(e) => ClipOutcome::Failed { error: e.user_message(), detail: e.to_string() },
                 };
                 let _ = app.emit("export-event", RunEvent::ClipFinished { clip_number: n, outcome: outcome.clone() });
@@ -616,15 +619,47 @@ fn find_cached_prepared(cache_dir: &Path, ext: &str) -> Option<PathBuf> {
     None
 }
 
-fn copy_cached_to_output(cached_file: &Path, output: &Path) -> Result<u64> {
-    runner::claim(output)?;
-    match std::fs::copy(cached_file, output) {
-        Ok(bytes) => Ok(bytes),
-        Err(e) => {
-            let _ = std::fs::remove_file(output);
-            Err(e.into())
-        }
+fn copy_cached_to_output(
+    cached_file: &Path,
+    output: &Path,
+    cancel: &CancelFlag,
+    on_progress: &mut dyn FnMut(f64),
+) -> Result<u64> {
+    use std::io::{Read, Write};
+    if cancel.is_cancelled() {
+        return Err(EngineError::Cancelled);
     }
+    runner::claim(output)?;
+    let copy_res = (|| -> Result<u64> {
+        let mut src = std::fs::File::open(cached_file)?;
+        let total = src.metadata().map(|m| m.len()).unwrap_or(0);
+        let mut dst = std::fs::OpenOptions::new().write(true).truncate(true).open(output)?;
+        let mut buf = vec![0u8; 1024 * 1024];
+        let mut copied = 0u64;
+        loop {
+            if cancel.is_cancelled() {
+                return Err(EngineError::Cancelled);
+            }
+            let n = src.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            dst.write_all(&buf[..n])?;
+            copied += n as u64;
+            if total > 0 {
+                on_progress((copied as f64 / total as f64).min(1.0));
+            }
+        }
+        dst.flush()?;
+        if cancel.is_cancelled() {
+            return Err(EngineError::Cancelled);
+        }
+        Ok(copied)
+    })();
+    if copy_res.is_err() {
+        let _ = std::fs::remove_file(output);
+    }
+    copy_res
 }
 
 fn encoder_cache_path(app: &AppHandle) -> Option<PathBuf> {
@@ -703,7 +738,7 @@ pub fn cancel_export(state: State<'_, AppState>) {
 /// A playable copy for clips the built-in player can't decode. Progress arrives
 /// as `proxy-progress` ({ path, fraction }). Reused when it already exists.
 /// Playable 8-bit 4:2:0 H.264 inside MKV/FLV/TS remuxes losslessly (~30x faster) unless
-/// `force_transcode` is set after a playback failure.
+/// `force_transcode` is set or the remux itself fails (in which case it falls back to transcoding).
 #[tauri::command]
 pub async fn make_proxy(app: AppHandle, force_transcode: Option<bool>) -> Result<PathBuf> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -711,35 +746,68 @@ pub async fn make_proxy(app: AppHandle, force_transcode: Option<bool>) -> Result
         let tools = state.tools()?;
         let info = state.clip()?;
         let cancel = state.start_proxy_cancel();
-        let use_remux = !force_transcode.unwrap_or(false) && preview::can_remux_for_preview(&info);
-        let ext = if use_remux { "remux.mp4" } else { "transcode.mp4" };
-        let out = cache_file(&app, "proxies", &info.path, ext)?;
-        if !out.is_file() {
-            let seq = CACHE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-            let tmp = out.with_file_name(format!(".proxy-tmp-{}-{seq}.mp4", std::process::id()));
-            let job = if use_remux {
-                preview::proxy_remux_job(&info, &tmp)
-            } else {
-                let enc = state.wait_encoder(&app, &tools);
-                preview::proxy_job(&info, &tmp, enc)
-            };
-            let proxy_src = info.path.clone();
-            runner::run_job(&tools, &job, &cancel, &mut |fraction| {
-                let _ = app.emit("proxy-progress", ProxyProgress { path: proxy_src.clone(), fraction });
-            })?;
-            if std::fs::rename(&tmp, &out).is_err() {
-                let _ = std::fs::remove_file(&out);
-                if let Err(e) = std::fs::rename(&tmp, &out) {
-                    let _ = std::fs::remove_file(&tmp);
-                    return Err(e.into());
+        let try_remux = !force_transcode.unwrap_or(false) && preview::can_remux_for_preview(&info);
+
+        if try_remux {
+            let remux_out = cache_file(&app, "proxies", &info.path, "remux.mp4")?;
+            if remux_out.is_file() {
+                allow(&app, &remux_out)?;
+                return Ok(remux_out);
+            }
+            match build_proxy_file(&app, &tools, &info, &remux_out, true, None, &cancel) {
+                Ok(()) => {
+                    allow(&app, &remux_out)?;
+                    return Ok(remux_out);
+                }
+                Err(EngineError::Cancelled) => return Err(EngineError::Cancelled),
+                Err(_) => {
+                    // Remux failed (e.g. unsupported container timestamps or stream quirks);
+                    // fall back transparently to a transcoded H.264 proxy.
+                    let _ = app.emit("proxy-progress", ProxyProgress { path: info.path.clone(), fraction: 0.0 });
                 }
             }
+        }
+
+        let out = cache_file(&app, "proxies", &info.path, "transcode.mp4")?;
+        if !out.is_file() {
+            let enc = state.wait_encoder(&app, &tools);
+            build_proxy_file(&app, &tools, &info, &out, false, Some(enc), &cancel)?;
         }
         allow(&app, &out)?;
         Ok(out)
     })
     .await
     .map_err(|e| EngineError::InvalidRequest(e.to_string()))?
+}
+
+fn build_proxy_file(
+    app: &AppHandle,
+    tools: &Tools,
+    info: &ClipInfo,
+    out: &Path,
+    remux: bool,
+    enc: Option<Encoder>,
+    cancel: &CancelFlag,
+) -> Result<()> {
+    let seq = CACHE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = out.with_file_name(format!(".proxy-tmp-{}-{seq}.mp4", std::process::id()));
+    let job = if remux {
+        preview::proxy_remux_job(info, &tmp)
+    } else {
+        preview::proxy_job(info, &tmp, enc.unwrap_or(Encoder::X264))
+    };
+    let proxy_src = info.path.clone();
+    runner::run_job(tools, &job, cancel, &mut |fraction| {
+        let _ = app.emit("proxy-progress", ProxyProgress { path: proxy_src.clone(), fraction });
+    })?;
+    if std::fs::rename(&tmp, out).is_err() {
+        let _ = std::fs::remove_file(out);
+        if let Err(e) = std::fs::rename(&tmp, out) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e.into());
+        }
+    }
+    Ok(())
 }
 
 /// The file passed on the command line ("Open in shrink").
@@ -893,5 +961,25 @@ mod tests {
         std::fs::write(&friendly, b"ready-video").unwrap();
         assert_eq!(find_cached_prepared(dir.path(), "mp4"), Some(friendly));
         assert!(find_cached_prepared(dir.path(), "mkv").is_none());
+    }
+
+    #[test]
+    fn cached_copy_respects_cancel_and_removes_partial_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("cached.mp4");
+        let dst = dir.path().join("out.mp4");
+        // 3 MiB source spans multiple 1 MiB copy chunks
+        std::fs::write(&src, vec![0xABu8; 3 * 1024 * 1024]).unwrap();
+
+        let cancel = CancelFlag::new();
+        let c = cancel.clone();
+        let r = copy_cached_to_output(&src, &dst, &cancel, &mut |_| c.cancel());
+        assert!(matches!(r, Err(EngineError::Cancelled)), "{r:?}");
+        assert!(!dst.exists(), "cancelled cached copy must delete partial output");
+
+        // Fresh copy without cancel completes with full byte count
+        let ok = copy_cached_to_output(&src, &dst, &CancelFlag::new(), &mut |_| {}).unwrap();
+        assert_eq!(ok, 3 * 1024 * 1024);
+        assert!(dst.is_file());
     }
 }
