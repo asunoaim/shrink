@@ -438,7 +438,7 @@ pub async fn start_export(
             if let Some(cached_file) = cached {
                 let n = job.clip_number;
                 let _ = app.emit("export-event", RunEvent::ClipStarted { clip_number: n, clip_count: count });
-                let outcome = match copy_cached_to_output(&cached_file, &job.output, &cancel, &mut |fraction| {
+                let outcome = match runner::copy_file_cancellable(&cached_file, &job.output, &cancel, &mut |fraction| {
                     let _ = app.emit("export-event", RunEvent::Progress { clip_number: n, fraction });
                 }) {
                     Ok(size_bytes) => {
@@ -572,11 +572,10 @@ pub async fn prepare_clip(
             return Ok(target_path);
         }
         if let Some(existing) = find_cached_prepared(&cache_dir, ext) {
-            let _ = std::fs::hard_link(&existing, &target_path)
-                .or_else(|_| std::fs::copy(&existing, &target_path).map(|_| ()));
-            let ready_path = if target_path.is_file() { target_path } else { existing };
-            let _ = app.emit("clip-progress", 1.0_f64);
+            let alias_result = alias_cached_file(&existing, &target_path, ext, &cancel);
             state.exporting.store(false, Ordering::SeqCst);
+            let ready_path = alias_result?;
+            let _ = app.emit("clip-progress", 1.0_f64);
             allow(&app, &ready_path)?;
             return Ok(ready_path);
         }
@@ -593,18 +592,55 @@ pub async fn prepare_clip(
         state.exporting.store(false, Ordering::SeqCst);
 
         let finished_tmp = result?;
-        if std::fs::rename(&finished_tmp, &target_path).is_err() {
-            let _ = std::fs::remove_file(&target_path);
-            if let Err(e) = std::fs::rename(&finished_tmp, &target_path) {
-                let _ = std::fs::remove_file(&finished_tmp);
-                return Err(e.into());
-            }
-        }
+        commit_temp_file(&finished_tmp, &target_path)?;
         allow(&app, &target_path)?;
         Ok(target_path)
     })
     .await
     .map_err(|e| EngineError::InvalidRequest(e.to_string()))?
+}
+
+/// Move a finished temp file into `target_path` without ever deleting a valid non-empty destination
+/// created concurrently. Only replaces stale 0-byte files and always cleans up `tmp` on failure.
+fn commit_temp_file(tmp: &Path, target_path: &Path) -> Result<()> {
+    if target_path.metadata().is_ok_and(|m| m.is_file() && m.len() > 0) {
+        let _ = std::fs::remove_file(tmp);
+        return Ok(());
+    }
+    if let Err(first_err) = std::fs::rename(tmp, target_path) {
+        if target_path.metadata().is_ok_and(|m| m.is_file() && m.len() > 0) {
+            let _ = std::fs::remove_file(tmp);
+            return Ok(());
+        }
+        if target_path.metadata().is_ok_and(|m| m.is_file() && m.len() == 0) {
+            let _ = std::fs::remove_file(target_path);
+            if std::fs::rename(tmp, target_path).is_ok() {
+                return Ok(());
+            }
+        }
+        let _ = std::fs::remove_file(tmp);
+        return Err(first_err.into());
+    }
+    Ok(())
+}
+
+/// Expose an already-cached clip under a new readable filename (for example after renumbering)
+/// using a hard link or an atomic, cancel-aware temp copy so truncated files can never enter cache.
+fn alias_cached_file(existing: &Path, target_path: &Path, ext: &str, cancel: &CancelFlag) -> Result<PathBuf> {
+    if existing == target_path {
+        return Ok(target_path.to_path_buf());
+    }
+    if cancel.is_cancelled() {
+        return Err(EngineError::Cancelled);
+    }
+    if std::fs::hard_link(existing, target_path).is_ok() {
+        return Ok(target_path.to_path_buf());
+    }
+    let seq = CACHE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = target_path.with_file_name(format!(".alias-tmp-{}-{seq}.{ext}", std::process::id()));
+    runner::copy_file_cancellable(existing, &tmp, cancel, &mut |_| {})?;
+    commit_temp_file(&tmp, target_path)?;
+    Ok(target_path.to_path_buf())
 }
 
 fn clip_cache(app: &AppHandle) -> Result<PathBuf> {
@@ -633,49 +669,6 @@ fn find_cached_prepared(cache_dir: &Path, ext: &str) -> Option<PathBuf> {
         }
     }
     None
-}
-
-fn copy_cached_to_output(
-    cached_file: &Path,
-    output: &Path,
-    cancel: &CancelFlag,
-    on_progress: &mut dyn FnMut(f64),
-) -> Result<u64> {
-    use std::io::{Read, Write};
-    if cancel.is_cancelled() {
-        return Err(EngineError::Cancelled);
-    }
-    runner::claim(output)?;
-    let copy_res = (|| -> Result<u64> {
-        let mut src = std::fs::File::open(cached_file)?;
-        let total = src.metadata().map(|m| m.len()).unwrap_or(0);
-        let mut dst = std::fs::OpenOptions::new().write(true).truncate(true).open(output)?;
-        let mut buf = vec![0u8; 1024 * 1024];
-        let mut copied = 0u64;
-        loop {
-            if cancel.is_cancelled() {
-                return Err(EngineError::Cancelled);
-            }
-            let n = src.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            dst.write_all(&buf[..n])?;
-            copied += n as u64;
-            if total > 0 {
-                on_progress((copied as f64 / total as f64).min(1.0));
-            }
-        }
-        dst.flush()?;
-        if cancel.is_cancelled() {
-            return Err(EngineError::Cancelled);
-        }
-        Ok(copied)
-    })();
-    if copy_res.is_err() {
-        let _ = std::fs::remove_file(output);
-    }
-    copy_res
 }
 
 fn encoder_cache_path(app: &AppHandle) -> Option<PathBuf> {
@@ -980,22 +973,52 @@ mod tests {
     }
 
     #[test]
-    fn cached_copy_respects_cancel_and_removes_partial_output() {
+    fn alias_cached_file_checks_errors_and_never_leaves_partial_files() {
         let dir = tempfile::tempdir().unwrap();
-        let src = dir.path().join("cached.mp4");
-        let dst = dir.path().join("out.mp4");
-        // 3 MiB source spans multiple 1 MiB copy chunks
-        std::fs::write(&src, vec![0xABu8; 3 * 1024 * 1024]).unwrap();
+        let src = dir.path().join("clip 1.mp4");
+        let dst = dir.path().join("clip 2.mp4");
+        std::fs::write(&src, b"full-video-bytes").unwrap();
 
+        // Cancelled alias stops immediately without creating target or temp files
         let cancel = CancelFlag::new();
-        let c = cancel.clone();
-        let r = copy_cached_to_output(&src, &dst, &cancel, &mut |_| c.cancel());
-        assert!(matches!(r, Err(EngineError::Cancelled)), "{r:?}");
-        assert!(!dst.exists(), "cancelled cached copy must delete partial output");
+        cancel.cancel();
+        let cancelled = alias_cached_file(&src, &dst, "mp4", &cancel);
+        assert!(matches!(cancelled, Err(EngineError::Cancelled)));
+        assert!(!dst.exists());
 
-        // Fresh copy without cancel completes with full byte count
-        let ok = copy_cached_to_output(&src, &dst, &CancelFlag::new(), &mut |_| {}).unwrap();
-        assert_eq!(ok, 3 * 1024 * 1024);
-        assert!(dst.is_file());
+        // Missing source fails cleanly instead of silently succeeding with a partial file
+        let missing = dir.path().join("does-not-exist.mp4");
+        let err = alias_cached_file(&missing, &dst, "mp4", &CancelFlag::new());
+        assert!(err.is_err());
+        assert!(!dst.exists());
+
+        // Pre-existing 0-byte target forces hard_link to fail and exercises atomic temp-copy + rename
+        std::fs::write(&dst, b"").unwrap();
+        let ok = alias_cached_file(&src, &dst, "mp4", &CancelFlag::new()).unwrap();
+        assert_eq!(ok, dst);
+        assert_eq!(std::fs::read(&dst).unwrap(), b"full-video-bytes");
+        let leftover_tmps = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().starts_with(".alias-tmp-"));
+        assert!(!leftover_tmps, "temp alias file should be renamed away");
+
+        // Fresh hard-link path succeeds and matches content
+        let dst2 = dir.path().join("clip 3.mp4");
+        let ok2 = alias_cached_file(&src, &dst2, "mp4", &CancelFlag::new()).unwrap();
+        assert_eq!(ok2, dst2);
+        assert_eq!(std::fs::read(&dst2).unwrap(), b"full-video-bytes");
+
+        // Non-empty destination created concurrently is preserved instead of deleted
+        let dst3 = dir.path().join("clip 4.mp4");
+        std::fs::write(&dst3, b"existing-valid-clip").unwrap();
+        let ok3 = alias_cached_file(&src, &dst3, "mp4", &CancelFlag::new()).unwrap();
+        assert_eq!(ok3, dst3);
+        assert_eq!(std::fs::read(&dst3).unwrap(), b"existing-valid-clip");
+        let leftover_tmps2 = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().starts_with(".alias-tmp-"));
+        assert!(!leftover_tmps2, "temp alias file should be cleaned up when destination exists");
     }
 }
