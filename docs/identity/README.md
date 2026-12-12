@@ -4,7 +4,7 @@ Open [the HTML mockups](index.html) in a desktop browser. Choose View Roll or Vi
 
 ## Cut
 
-Cut gives the timeline the full window width. Export clip uses the highlight outlined in mint. The Output menu starts at 10 MB. Choose another target or Original quality there.
+Cut gives the timeline the full window width. Export uses the highlight outlined in mint. The Output menu starts at 10 MB. Choose another target or Original quality there.
 
 ## Roll
 
@@ -20,11 +20,17 @@ The [scalable mark](shrink.svg) redraws the [original orange sketch](shrink.png)
 | Text | #F1F5F7 | #122B30 |
 | Mark | #82E6CF | #3C6A5F |
 | Timeline selection | #82E6CF | #82E6CF |
-| Export | #82E6CF | #122B30 |
+| Copy | #82E6CF | #122B30 |
+
+## Copy or export
+
+Copy prepares only the selected clip in either layout. It uses the current size and audio settings. The demo shows the preparation and ready messages without writing a file or changing your clipboard. The delay illustrates the sequence. Actual compression time depends on the clip and computer.
+
+Export saves the selected clip in Cut or all highlights in Roll. You can also choose to copy the exported files.
 
 ## Try a cut
 
-Click the waveform inside the second highlight. Press I to move its start or O to move its end. The demo rounds to whole seconds and keeps five seconds per highlight so the sample controls stay readable. These limits apply only to the mockups. Choose Export clip to review the selected clip and change the clipboard option. Roll previews all three files. The demo leaves your clipboard and files untouched.
+Click the waveform inside the second highlight. Press I to move its start or O to move its end. The demo rounds to whole seconds and keeps five seconds per highlight so the sample controls stay readable. These limits apply only to the mockups. Choose Export to review the selected clip and change the clipboard option. Roll previews all three files. The demo leaves your clipboard and files untouched.
 
 ## Compare quality
 

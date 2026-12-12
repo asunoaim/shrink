@@ -289,16 +289,71 @@
       width: 16px;
       height: 16px;
     }
+
+    .actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      position: relative;
+    }
+    .actions button {
+      height: 42px;
+      padding-inline: 16px;
+      gap: 8px;
+      white-space: nowrap;
+    }
     .export {
-      margin-left: auto;
+      border-color: var(--line);
+    }
+    #copy {
       background: var(--accent);
       color: #102622;
-      font-weight: 600;
-      height: 42px;
-      padding-inline: 20px;
     }
-    .export:hover {
+    #copy:hover {
       background: #a0f1df;
+    }
+    #copy[aria-disabled="true"] {
+      cursor: progress;
+    }
+    #notice {
+      position: absolute;
+      bottom: 16px;
+      left: 50%;
+      transform: translateX(-50%);
+      pointer-events: none;
+      right: 0;
+      z-index: 4;
+      width: max-content;
+      max-width: calc(100% - 24px);
+      background: var(--ink);
+      color: var(--bg);
+      border-radius: 8px;
+      padding: 10px 14px;
+      font-size: 13px;
+      box-shadow: 0 3px 14px #0002;
+    }
+    #notice:empty {
+      display: none;
+    }
+    .roll .actions button {
+      flex: 1;
+      padding-inline: 8px;
+    }
+    .roll .export svg {
+      display: none;
+    }
+    @media (max-width: 1000px) {
+      .actions button {
+        font-size: 13px;
+      }
+      .actions .export svg {
+        display: none;
+      }
+    }
+    @media (max-width: 930px) {
+      body:not(.roll) #copy svg {
+        display: none;
+      }
     }
     aside {
       display: none;
@@ -332,8 +387,7 @@
       padding-block: 20px;
       gap: 14px;
     }
-    .roll .export {
-      margin: 0;
+    .roll #copy {
       background: var(--ink);
       color: var(--bg);
     }
@@ -481,9 +535,7 @@
       display: block;
       margin-top: 3px;
     }
-    #single + .export {
-      margin-left: 0;
-    }
+
     @media (max-width: 1000px) {
       body:not(.roll) footer {
         gap: 14px;
@@ -786,6 +838,7 @@
           src="rally.webp"
           alt="A rally car drifting on a mountain road"
         />
+        <div role="status" id="notice"></div>
         <div id="comparison" hidden>
           <canvas aria-hidden="true"></canvas>
           <div class="split">
@@ -871,13 +924,21 @@
         </button>
         <div id="quality" aria-live="polite"></div>
         <div id="single"></div>
-        <button class="export">
-          <span id="batch">Export 3 clips</span
-          ><span class="one">Export clip</span>
-          <svg viewBox="0 0 24 24">
-            <path id="upload" d="M12 15V3m-5 5 5-5 5 5M4 14v6h16v-6" />
-          </svg>
-        </button>
+        <div class="actions">
+          <button class="export">
+            <span id="batch">Export 3 clips</span
+            ><span class="one">Export</span>
+            <svg viewBox="0 0 24 24">
+              <path id="upload" d="M12 15V3m-5 5 5-5 5 5M4 14v6h16v-6" />
+            </svg>
+          </button>
+          <button id="copy" title="Prepare the selected clip for pasting">
+            <svg viewBox="0 0 24 24">
+              <rect x="8" y="8" width="13" height="13" rx="2" />
+              <path d="M15 5V3H3v12h2" /></svg
+            >Copy
+          </button>
+        </div>
       </footer>
     </div>
   </main>
@@ -885,7 +946,7 @@
     <h2></h2>
     <p></p>
     <label id="copyOption" hidden
-      ><input type="checkbox" id="clipboard" checked />Copy to clipboard after
+      ><input type="checkbox" id="clipboard" />Copy to clipboard after
       export</label
     >
     <form method="dialog"><button class="border">Close</button></form>
@@ -1035,8 +1096,37 @@
     $("#help").onclick = () =>
       show(
         "Try the mockup",
-        "Click the waveform to seek. Q and E select highlights. I and O adjust the selected start and end to the nearest second. Space moves the cursor over a still image. Choose Compare and drag the divider to see simulated detail loss. Cut exports one clip. Roll exports all three.",
+        "Click the waveform to seek. Q and E select highlights. I and O adjust the selected start and end to the nearest second. Space moves the cursor over a still image. Choose Compare and drag the divider to see simulated detail loss. Copy prepares the selected clip in either layout. Export saves one clip in Cut and all three in Roll. The mockup simulates both actions.",
       );
+
+    const copyButton = $("#copy"),
+      notice = $("#notice");
+    let clearNotice;
+    copyButton.onclick = () => {
+      if (copyButton.getAttribute("aria-disabled") === "true") return;
+      clearTimeout(clearNotice);
+      const clip = "Clip " + pad(selected + 1);
+      const size = $("select").value;
+      const original = size === "Original quality";
+      const audio = $("#audio").checked ? "with audio" : "muted";
+      copyButton.setAttribute("aria-disabled", "true");
+      notice.textContent =
+        "Demo · " +
+        (original ? "Preparing " : "Compressing ") +
+        clip +
+        " · " +
+        size +
+        " · " +
+        audio;
+      setTimeout(
+        () => {
+          copyButton.removeAttribute("aria-disabled");
+          notice.textContent = "Demo · " + clip + " ready to paste · Ctrl+V";
+          clearNotice = setTimeout(() => (notice.textContent = ""), 4000);
+        },
+        original ? 650 : 1800,
+      );
+    };
     $(".export").onclick = () => {
       const batch = location.hash === "#roll";
       const target = $("select").value;
