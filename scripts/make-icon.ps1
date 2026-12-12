@@ -1,12 +1,12 @@
-# Renders assets/icon.html to assets/icon.png (1024x1024, transparent corners)
-# and regenerates every app icon size in src-tauri/icons/.
+# Generate desktop icons from the current logo. Tauri also emits mobile folders.
 $ErrorActionPreference = 'Stop'
-$root = Split-Path -Parent $PSScriptRoot
-$edge = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
-$html = "file:///" + (Join-Path $root 'assets\icon.html').Replace('\', '/')
-$png = Join-Path $root 'assets\icon.png'
-& $edge --headless=new --disable-gpu --hide-scrollbars --window-size=1024,1024 --default-background-color=00000000 `
-    --virtual-time-budget=6000 --screenshot="$png" $html | Out-Null
-Start-Sleep -Seconds 2
-Set-Location $root
-npx tauri icon $png
+Push-Location (Split-Path -Parent $PSScriptRoot)
+$temp = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
+try {
+    npx tauri icon assets/icon.svg --output $temp
+    if ($LASTEXITCODE) { throw 'Icon generation failed.' }
+    Get-ChildItem -LiteralPath $temp -File | Copy-Item -Destination src-tauri/icons
+} finally {
+    Pop-Location
+    if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Recurse -Force }
+}
