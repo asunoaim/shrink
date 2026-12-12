@@ -488,6 +488,7 @@
       display: none;
     }
     body:not(.roll) #upload,
+    body:not(.roll) #limit span,
     body:not(.roll) #batch {
       display: none;
     }
@@ -512,10 +513,6 @@
       }
       #single small {
         display: none;
-      }
-      #limit {
-        font-size: 0;
-        gap: 0;
       }
     }
   </style>
@@ -579,7 +576,7 @@
             <option>25 MB</option>
             <option>50 MB</option>
             <option>100 MB</option></select
-          >per clip</label
+          ><span>per clip</span></label
         >
         <label><input type="checkbox" checked />Include audio</label>
         <div id="single"></div>
