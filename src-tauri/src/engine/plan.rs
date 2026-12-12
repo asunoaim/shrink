@@ -50,6 +50,8 @@ pub enum JobKind {
         target_bytes: Option<u64>,
         scale: Option<Format>,
         gop: Option<u32>,
+        #[serde(skip)]
+        cuts: Vec<Section>,
     },
 }
 
@@ -77,6 +79,18 @@ pub fn actual_start(keyframes: &[f64], start: f64) -> f64 {
 }
 
 pub fn plan(info: &ClipInfo, req: &ExportRequest, encoder: Encoder, exists: &dyn Fn(&Path) -> bool) -> Result<Vec<ExportJob>> {
+    plan_outputs(info, req, encoder, exists, false)
+}
+
+pub fn plan_copy(info: &ClipInfo, req: &ExportRequest, encoder: Encoder, exists: &dyn Fn(&Path) -> bool) -> Result<Vec<ExportJob>> {
+    // Lossless cuts are joined after extraction. Shrink can encode the cuts together.
+    let combine = req.sections.len() > 1 && matches!(req.mode, Mode::Shrink { .. });
+    plan_outputs(info, req, encoder, exists, combine)
+}
+
+fn plan_outputs(
+    info: &ClipInfo, req: &ExportRequest, encoder: Encoder, exists: &dyn Fn(&Path) -> bool, combine: bool,
+) -> Result<Vec<ExportJob>> {
     if req.sections.is_empty() {
         return Err(EngineError::InvalidRequest("mark at least one section".into()));
     }
@@ -100,15 +114,19 @@ pub fn plan(info: &ClipInfo, req: &ExportRequest, encoder: Encoder, exists: &dyn
     let stem = info.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "clip".into());
     let source = Format { width: info.width, height: info.height, fps: info.fps };
 
+    // Each group gets one file, one size budget and one final size check.
+    let group_size = if combine { sections.len() } else { 1 };
     sections
-        .iter()
+        .chunks(group_size)
         .enumerate()
-        .map(|(i, s)| {
+        .map(|(i, group)| {
+            let s = group[0];
+            let length: f64 = group.iter().map(|cut| cut.end - cut.start).sum();
             let clip_number = s.number.unwrap_or(i + 1);
             let (start, kind, ext) = match &req.mode {
                 Mode::Original => (actual_start(&info.keyframes, s.start), JobKind::Copy, info.container_ext.as_str()),
                 Mode::Shrink { target_bytes, format } => {
-                    let duration = s.end - s.start;
+                    let duration = length;
                     // never bigger than the section already is in original quality
                     let original = (info.size_bytes as f64 * duration / info.duration) as u64;
                     let target_bytes = (*target_bytes).min(original.max(1));
@@ -126,6 +144,7 @@ pub fn plan(info: &ClipInfo, req: &ExportRequest, encoder: Encoder, exists: &dyn
                         target_bytes: Some(target_bytes),
                         scale: format.filter(|f| *f != source),
                         gop: None,
+                        cuts: if combine { group.to_vec() } else { Vec::new() },
                     };
                     (s.start, kind, "mp4")
                 }
@@ -133,9 +152,13 @@ pub fn plan(info: &ClipInfo, req: &ExportRequest, encoder: Encoder, exists: &dyn
             Ok(ExportJob {
                 clip_number,
                 input: info.path.clone(),
-                output: output_path(&req.out_dir, &stem, clip_number, ext, exists),
+                output: if combine {
+                    super::naming::unique_path(&req.out_dir, "Combined", ext, exists)
+                } else {
+                    output_path(&req.out_dir, &stem, clip_number, ext, exists)
+                },
                 start,
-                duration: s.end - start,
+                duration: if combine { length } else { s.end - start },
                 audio_tracks: audio.clone(),
                 kind,
             })
@@ -160,25 +183,32 @@ impl ExportJob {
                 }
                 a.extend(["-c", "copy", "-avoid_negative_ts", "make_zero"].map(String::from));
             }
-            JobKind::Encode { encoder, video_bitrate, scale, gop, .. } => {
-                a.extend(["-ss".into(), secs(self.start), "-i".into(), path_arg(&self.input), "-t".into(), secs(self.duration)]);
-                let mut graph: Vec<String> = Vec::new();
-                let video_map = match scale {
-                    Some(f) => {
-                        graph.push(format!("[0:v:0]scale={}:{}:flags=lanczos,fps={}[vout]", f.width, f.height, fps(f.fps)));
-                        "[vout]".to_string()
+            JobKind::Encode { encoder, video_bitrate, scale, gop, cuts, .. } => {
+                let mut graph = Vec::new();
+                let (mut video_map, audio_map) = if cuts.is_empty() {
+                    a.extend(["-ss".into(), secs(self.start), "-i".into(), path_arg(&self.input), "-t".into(), secs(self.duration)]);
+                    ("0:v:0".to_string(), self.audio_input(0, &mut graph))
+                } else {
+                    // Seek each input separately so long gaps need no decoding.
+                    let mut inputs = String::new();
+                    for (i, cut) in cuts.iter().enumerate() {
+                        a.extend(["-ss".into(), secs(cut.start), "-t".into(), secs(cut.end - cut.start),
+                            "-i".into(), path_arg(&self.input)]);
+                        inputs.push_str(&format!("[{i}:v:0]"));
+                        if let Some(audio) = self.audio_input(i, &mut graph) {
+                            inputs.push_str(&filter_pad(&audio));
+                        }
                     }
-                    None => "0:v:0".to_string(),
+                    let audio = (!self.audio_tracks.is_empty()).then(|| "[joined_audio]".to_string());
+                    graph.push(format!("{inputs}concat=n={}:v=1:a={}[joined]{}", cuts.len(),
+                        usize::from(audio.is_some()), audio.as_deref().unwrap_or("")));
+                    ("[joined]".to_string(), audio)
                 };
-                let audio_map = match self.audio_tracks.as_slice() {
-                    [] => None,
-                    [one] => Some(format!("0:a:{one}")),
-                    many => {
-                        let inputs: String = many.iter().map(|t| format!("[0:a:{t}]")).collect();
-                        graph.push(format!("{inputs}amix=inputs={}:normalize=0[aout]", many.len()));
-                        Some("[aout]".to_string())
-                    }
-                };
+                if let Some(f) = scale {
+                    let input = filter_pad(&video_map);
+                    graph.push(format!("{input}scale={}:{}:flags=lanczos,fps={}[vout]", f.width, f.height, fps(f.fps)));
+                    video_map = "[vout]".into();
+                }
                 if !graph.is_empty() {
                     a.extend(["-filter_complex".into(), graph.join(";")]);
                 }
@@ -200,10 +230,27 @@ impl ExportJob {
         a
     }
 
+    fn audio_input(&self, i: usize, graph: &mut Vec<String>) -> Option<String> {
+        match self.audio_tracks.as_slice() {
+            [] => None,
+            [one] => Some(format!("{i}:a:{one}")),
+            many => {
+                let inputs: String = many.iter().map(|t| format!("[{i}:a:{t}]")).collect();
+                let label = format!("[aout{i}]");
+                graph.push(format!("{inputs}amix=inputs={}:normalize=0{label}", many.len()));
+                Some(label)
+            }
+        }
+    }
+
     fn is_mp4_family(&self) -> bool {
         let ext = self.output.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
         matches!(ext.as_str(), "mp4" | "mov" | "m4v")
     }
+}
+
+fn filter_pad(stream: &str) -> String {
+    if stream.starts_with('[') { stream.to_string() } else { format!("[{stream}]") }
 }
 
 fn secs(x: f64) -> String {
@@ -376,7 +423,7 @@ mod tests {
         let a = jobs(&info(3, "mp4"), &req(&[(0.0, 10.0)], shrink(25), &[1, 2]))[0].args();
         let g = graph(&a);
         assert!(g.contains("[0:a:1][0:a:2]amix=inputs=2"), "{g}");
-        assert!(pair(&a, "-map", "[aout]"));
+        assert!(pair(&a, "-map", "[aout0]"));
     }
 
     #[test]

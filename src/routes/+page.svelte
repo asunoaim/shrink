@@ -95,6 +95,7 @@
   let chosenFormat: Format | null = $state(null);
   let selectedTracks: number[] = $state([]);
   let advice: SizeAdvice | null = $state(null);
+  let combinedAdvice: SizeAdvice | null = $state(null);
   let adviceTicket = 0;
 
   // export run
@@ -207,8 +208,17 @@
     const bytes = mbToBytes(targetMb);
     const ticket = ++adviceTicket;
     if (!info || len <= 0) {
+      combinedAdvice = null;
       advice = null;
       return;
+    }
+    if (sections.length > 1) {
+      const total = sections.reduce((sum, s) => sum + (s.end - s.start), 0);
+      sizeAdvice(total, bytes, hasAudio)
+        .then((a) => ticket === adviceTicket && (combinedAdvice = a))
+        .catch(() => ticket === adviceTicket && (combinedAdvice = null));
+    } else {
+      combinedAdvice = null;
     }
     // while dragging the slider, only the newest answer counts
     sizeAdvice(len, bytes, hasAudio)
@@ -218,8 +228,8 @@
 
   // a remembered or earlier target can be bigger than these sections can use
   $effect(() => {
-    if (!advice) return;
-    const c = clampTarget(targetMb, bytesToMb(advice.sliderMinBytes), bytesToMb(advice.sliderMaxBytes));
+    if (!advice || (sections.length > 1 && !combinedAdvice)) return;
+    const c = clampTarget(targetMb, bytesToMb(advice.sliderMinBytes), bytesToMb((combinedAdvice ?? advice).sliderMaxBytes));
     if (c !== targetMb) targetMb = c;
   });
 
@@ -639,6 +649,7 @@
         bind:chosenFormat
         bind:selectedTracks
         {advice}
+        {combinedAdvice}
         {active}
         {job}
         {fraction}
