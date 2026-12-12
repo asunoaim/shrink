@@ -4,7 +4,7 @@
   import { posToValue, valueToPos } from "$lib/slider";
 
   export type Phase = "idle" | "exporting" | "done";
-  export type Progress = { clip: number; count: number; fraction: number; eta: number | null; preparing: boolean };
+  export type Progress = { clip: number; completed: number; count: number; fraction: number; eta: number | null; preparing: boolean };
 
   let {
     mode = $bindable("original"),
@@ -50,7 +50,7 @@
     source: Format;
     tracks: AudioTrack[];
     count: number;
-    encoder: Encoder;
+    encoder: Encoder | null;
     phase: Phase;
     progress: Progress | null;
     outcomes: ClipOutcome[];
@@ -338,12 +338,16 @@
       </div>
     {/if}
   {:else if phase === "exporting" && progress}
-    {@const overall = (progress.clip - 1 + progress.fraction) / progress.count}
+    {@const overall = Math.min(1, Math.max(0, progress.fraction))}
     <div class="prog">
       <div class="prog-top">
         <span>
           {#if progress.preparing}
             Preparing…
+          {:else if progress.count > 1}
+            Exporting <b>{progress.count} clips</b> ({progress.completed} of {progress.count} done) · {mode === "shrink"
+              ? `shrinking to ${showMb(targetMb)} MB`
+              : "copying losslessly"}
           {:else}
             Clip <b>{progress.clip} of {progress.count}</b> · {mode === "shrink"
               ? `shrinking to ${showMb(targetMb)} MB`

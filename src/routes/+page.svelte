@@ -18,6 +18,7 @@
     getSettings,
     initialFile,
     makeProxy,
+    onEncoderReady,
     onExportDone,
     onExportEvent,
     onProxyProgress,
@@ -27,6 +28,7 @@
     startExport,
     type ClipOutcome,
     type ClipView,
+    type Encoder,
     type Format,
     type Settings,
     type SizeAdvice,
@@ -43,6 +45,7 @@
   import UpdateNotice from "$lib/components/UpdateNotice.svelte";
 
   const VIDEO_EXT = ["mp4", "mkv", "mov", "m4v", "webm", "avi", "ts", "flv"];
+  const PROXY_CONTAINERS = new Set(["mkv", "flv", "ts", "avi"]);
 
   let settings: Settings = $state({ ...DEFAULT_SETTINGS });
   let screen: "editor" | "settings" = $state("editor");
@@ -71,11 +74,14 @@
 
   // clip
   let view = $state<ClipView | null>(null);
+  let detectedEncoder = $state<Encoder | null>(null);
   let src = $state("");
   let loading = $state(false);
   let error = $state("");
   let dragOver = $state(false);
   let proxyProgress: number | null = $state(null);
+  let proxyStage: "none" | "auto" | "transcode" = "none";
+  let proxyTicket = 0;
   let keyframesReady = $state(false);
   let peaks = $state<number[]>([]);
   let useWave = $state(true);
@@ -105,6 +111,8 @@
   let copiedToClipboard = $state(false);
   let lastRun: { sections: (Section & { number: number })[]; outDir: string } | null = null;
   let runNumbers: number[] = []; // clip numbers in the current run, in order
+  let clipFractions = new Map<number, number>();
+  let clipDone = new Set<number>();
   let retrying = false;
   let picking = $state(false); // folder dialog open: a second Export click must not start another run
   let startedAt = 0;
@@ -119,31 +127,59 @@
     orderedCuts.find((c) => c.id === selected) ?? (orderedCuts.length === 1 ? orderedCuts[0] : undefined),
   );
   let job = $state<"copy" | "combine" | "compare" | null>(null);
+  let jobKey = "";
   let fraction = $state(0);
-  let prepared = $state("");
-  let copied = $state<"copy" | "combine" | null>(null);
-  let comparing = $state(false);
+  let preparedMap = $state<Record<string, string>>({});
+  let copiedKey = $state("");
+  let comparingKey = $state("");
   let revision = 0;
   let shortcuts: HTMLDialogElement;
-  const edit = $derived(JSON.stringify([info?.path, sections, active?.id, mode, targetMb, chosenFormat, selectedTracks]));
+  const activeCutKey = $derived(
+    active && info
+      ? JSON.stringify([info.path, active.number, active.start, active.end, mode, targetMb, chosenFormat, selectedTracks])
+      : "",
+  );
+  const prepared = $derived(activeCutKey ? (preparedMap[activeCutKey] ?? "") : "");
+  const combinedKey = $derived(
+    info && orderedCuts.length > 1
+      ? JSON.stringify([info.path, orderedCuts, mode, targetMb, chosenFormat, selectedTracks])
+      : "",
+  );
+  const copied = $derived(copiedKey && copiedKey === combinedKey ? "combine" :
+    copiedKey && copiedKey === activeCutKey ? "copy" : null);
+  const comparing = $derived(!!activeCutKey && comparingKey === activeCutKey);
 
-  // Playback, seeking and opening Compare do not change the prepared file.
+  // Playback and seeking do not change the prepared file; switching clips preserves prior cache entries.
   $effect(() => {
-    void edit;
-    untrack(invalidate);
+    const key = activeCutKey;
+    const pendingKey = job === "combine" ? combinedKey : key;
+    untrack(() => {
+      if (comparingKey && comparingKey !== key) comparingKey = "";
+      if (job && jobKey !== pendingKey) {
+        revision++;
+        void cancelExport().catch(() => {});
+      }
+    });
   });
 
-  function invalidate() {
+  function stopPrepare() {
     revision++;
-    prepared = "";
-    copied = null;
-    comparing = false;
+    comparingKey = "";
+    if (job) void cancelExport().catch(() => {});
+  }
+
+  function resetPreparedState() {
+    revision++;
+    preparedMap = {};
+    copiedKey = "";
+    comparingKey = "";
+    jobKey = "";
     if (job) void cancelExport().catch(() => {});
   }
 
   async function prepare(action: "copy" | "combine" | "compare") {
     if (action === "compare" && comparing) {
-      comparing = false;
+      comparingKey = "";
       return;
     }
     if (!info || loading || job || picking || phase !== "idle") return;
@@ -151,13 +187,15 @@
     const cuts = combine ? orderedCuts : active ? [active] : [];
     if (cuts.length < (combine ? 2 : 1)) return;
     const cut = cuts[0];
+    const key = combine ? combinedKey : activeCutKey;
     const version = revision;
     error = "";
     job = action;
+    jobKey = key;
     fraction = 0;
     try {
       const file =
-        (!combine && prepared) ||
+        preparedMap[key] ||
         (await prepareClip(info.path, {
           sections: cuts.map(({ start, end, number }) => ({ start, end, number })),
           mode:
@@ -167,24 +205,27 @@
           audioTracks: selectedTracks,
           outDir: "",
         }));
-      if (revision !== version) return;
-      if (!combine) prepared = file;
+      if (revision !== version || (combine ? combinedKey : activeCutKey) !== key) return;
+      preparedMap = { ...preparedMap, [key]: file };
       if (action !== "compare") {
         await copyToClipboard([file]);
-        if (revision === version) copied = action;
+        if (revision === version && (combine ? combinedKey : activeCutKey) === key) copiedKey = key;
       } else {
         player?.pause();
         player?.seek(currentTime >= cut.start && currentTime < cut.end ? currentTime : cut.start);
-        comparing = true;
+        comparingKey = key;
       }
     } catch (e) {
       if (revision === version && String(e) !== "Cancelled.") {
-        if (!combine) prepared = "";
-        copied = null;
+        const next = { ...preparedMap };
+        delete next[key];
+        preparedMap = next;
+        if (copiedKey === key) copiedKey = "";
         error = String(e);
       }
     } finally {
       job = null;
+      jobKey = "";
     }
   }
 
@@ -201,7 +242,7 @@
     ({ sections, pendingIn, selected } = apply({ sections, pendingIn, selected }, currentTime, info.duration));
   }
 
-  // size advice follows the longest section, the target and the audio choice
+  // size advice follows the longest section, the target and the audio choice (rAF-coalesced during drags)
   $effect(() => {
     const len = longest(sections);
     const hasAudio = selectedTracks.length > 0;
@@ -212,18 +253,21 @@
       advice = null;
       return;
     }
-    if (sections.length > 1) {
-      const total = sections.reduce((sum, s) => sum + (s.end - s.start), 0);
-      sizeAdvice(total, bytes, hasAudio)
-        .then((a) => ticket === adviceTicket && (combinedAdvice = a))
-        .catch(() => ticket === adviceTicket && (combinedAdvice = null));
-    } else {
-      combinedAdvice = null;
-    }
-    // while dragging the slider, only the newest answer counts
-    sizeAdvice(len, bytes, hasAudio)
-      .then((a) => ticket === adviceTicket && (advice = a))
-      .catch(() => ticket === adviceTicket && (advice = null));
+    const total = sections.length > 1 ? sections.reduce((sum, s) => sum + (s.end - s.start), 0) : 0;
+    const raf = requestAnimationFrame(() => {
+      if (ticket !== adviceTicket) return;
+      if (total) {
+        sizeAdvice(total, bytes, hasAudio)
+          .then((a) => ticket === adviceTicket && (combinedAdvice = a))
+          .catch(() => ticket === adviceTicket && (combinedAdvice = null));
+      } else {
+        combinedAdvice = null;
+      }
+      sizeAdvice(len, bytes, hasAudio)
+        .then((a) => ticket === adviceTicket && (advice = a))
+        .catch(() => ticket === adviceTicket && (advice = null));
+    });
+    return () => cancelAnimationFrame(raf);
   });
 
   // a remembered or earlier target can be bigger than these sections can use
@@ -240,9 +284,15 @@
     error = "";
     try {
       const v = await openClip(path);
-      invalidate();
+      resetPreparedState();
+      proxyTicket++;
+      proxyStage = "none";
+      proxyProgress = null;
+      player?.pause();
+      player?.seek(0);
       view = v;
-      src = fileUrl(v.info.path);
+      const needsProactiveProxy = PROXY_CONTAINERS.has(v.info.containerExt.toLowerCase());
+      src = needsProactiveProxy ? "" : fileUrl(v.info.path);
       advice = null;
       sections = [];
       selected = null;
@@ -252,18 +302,35 @@
       targetMb = settings.targetMb;
       selectedTracks = initialTracks(settings.audio, settings.lastAudio, v.info.audioTracks.length);
       currentTime = 0;
+      paused = true;
       phase = "idle";
       keyframesReady = false;
       screen = "editor"; // dropped or opened while the settings page was up
       const opened = v.info.path;
-      // both arrive later; drop them if another clip was opened meanwhile
+      // background prep arrives later; drop results if another clip was opened meanwhile
       peaks = [];
-      if (v.info.audioTracks.length)
+      const loadThumbs = () => {
+        if (!v.thumbs && view?.info.path === opened) {
+          clipThumbs(opened)
+            .then((t) => {
+              if (view?.info.path === opened) view = { ...view, thumbs: t };
+            })
+            .catch(() => {});
+        }
+      };
+      if (v.info.audioTracks.length) {
         waveform(opened)
           .then((values) => {
             if (view?.info.path === opened && values?.some(Boolean)) peaks = values;
           })
-          .catch(() => {});
+          .catch(() => {})
+          .finally(() => {
+            if (useWave) loadThumbs();
+          });
+        if (!useWave) loadThumbs();
+      } else {
+        loadThumbs();
+      }
       clipKeyframes(opened)
         .then((k) => {
           if (view?.info.path !== opened) return;
@@ -271,12 +338,8 @@
           keyframesReady = true;
         })
         .catch(() => {});
-      if (!v.thumbs) {
-        clipThumbs(opened)
-          .then((t) => {
-            if (view?.info.path === opened) view = { ...view, thumbs: t };
-          })
-          .catch(() => {});
+      if (needsProactiveProxy) {
+        void startProxy(opened, false);
       }
     } catch (e) {
       error = String(e);
@@ -290,16 +353,38 @@
     if (typeof f === "string") openPath(f);
   }
 
-  // the built-in player can't decode this file: make a playable copy
-  async function onPlayerError() {
-    if (!view || proxyProgress !== null) return;
+  async function startProxy(opened: string, forceTranscode: boolean) {
+    if (proxyProgress !== null) return;
+    const ticket = ++proxyTicket;
+    proxyStage = forceTranscode ? "transcode" : "auto";
     proxyProgress = 0;
     try {
-      src = fileUrl(await makeProxy());
+      const proxyPath = await makeProxy(forceTranscode);
+      if (ticket === proxyTicket && view?.info.path === opened) {
+        src = fileUrl(proxyPath);
+      }
     } catch (e) {
-      error = `Can't preview this clip: ${e}`;
+      if (ticket === proxyTicket && view?.info.path === opened && String(e) !== "Cancelled.") {
+        error = `Can't preview this clip: ${e}`;
+      }
     } finally {
-      proxyProgress = null;
+      if (ticket === proxyTicket && view?.info.path === opened) {
+        proxyProgress = null;
+      }
+    }
+  }
+
+  // the built-in player can't decode this file: remux or transcode a playable copy
+  async function onPlayerError() {
+    if (!view || !src || proxyProgress !== null) return;
+    const opened = view.info.path;
+    if (proxyStage === "none") {
+      await startProxy(opened, false);
+    } else if (proxyStage === "auto") {
+      // A fast remux was rejected by WebView2; fall back once to a transcoded H.264 proxy.
+      await startProxy(opened, true);
+    } else {
+      error = "Can't preview this clip in the built-in player.";
     }
   }
 
@@ -325,7 +410,7 @@
         picking = false;
       }
     }
-    if (settings.copyToClipboard) copied = null;
+    if (settings.copyToClipboard) copiedKey = "";
     retrying = outDir !== undefined;
     if (!retrying) {
       lastRun = { sections: ordered, outDir: dir };
@@ -333,7 +418,9 @@
       updateSettings({ ...settings, lastAudio: selectedTracks });
     }
     runNumbers = ordered.map((s) => s.number);
-    progress = { clip: 1, count: ordered.length, fraction: 0, eta: null, preparing: true };
+    clipFractions = new Map(runNumbers.map((n) => [n, 0]));
+    clipDone = new Set();
+    progress = { clip: 1, completed: 0, count: ordered.length, fraction: 0, eta: null, preparing: true };
     startedAt = performance.now();
     phase = "exporting";
     try {
@@ -444,23 +531,33 @@
       onClipProgress((f) => {
         if (job) fraction = Math.max(fraction, Math.min(0.99, f));
       }),
+      onEncoderReady((enc) => {
+        detectedEncoder = enc;
+        if (view) view = { ...view, encoder: enc };
+      }),
       onExportEvent((e) => {
         if (!progress) return;
+        const count = Math.max(1, progress.count);
         if (e.kind === "clipStarted") {
+          const clipIdx = runNumbers.indexOf(e.clipNumber);
           progress = {
             ...progress,
-            clip: runNumbers.indexOf(e.clipNumber) + 1,
+            clip: clipIdx >= 0 ? clipIdx + 1 : progress.clip,
             count: e.clipCount,
-            fraction: 0,
             preparing: false,
           };
+        } else if (e.kind === "progress") {
+          clipFractions.set(e.clipNumber, Math.max(0, Math.min(1, e.fraction)));
+        } else if (e.kind === "clipFinished") {
+          clipFractions.set(e.clipNumber, 1);
+          clipDone.add(e.clipNumber);
         }
-        if (e.kind === "progress") {
-          const overall = (progress.clip - 1 + e.fraction) / progress.count;
-          const elapsed = (performance.now() - startedAt) / 1000;
-          const eta = overall > 0.03 && elapsed > 1 ? (elapsed * (1 - overall)) / overall : null;
-          progress = { ...progress, fraction: e.fraction, eta };
-        }
+        let sum = 0;
+        for (const v of clipFractions.values()) sum += v;
+        const overall = Math.min(1, Math.max(progress.fraction, sum / count));
+        const elapsed = (performance.now() - startedAt) / 1000;
+        const eta = overall > 0.03 && overall < 0.999 && elapsed > 1 ? (elapsed * (1 - overall)) / overall : null;
+        progress = { ...progress, completed: clipDone.size, fraction: overall, eta, preparing: false };
       }),
       onExportDone(async (d) => {
         if (retrying) {
@@ -479,7 +576,11 @@
         }
         phase = outcomes.every((o) => o.kind === "cancelled") ? "idle" : "done";
       }),
-      onProxyProgress((f) => (proxyProgress = f)),
+      onProxyProgress((e) => {
+        if (view?.info.path === e.path && proxyProgress !== null) {
+          proxyProgress = e.fraction;
+        }
+      }),
       getCurrentWebview().onDragDropEvent((e) => {
         const p = e.payload;
         if (p.type === "enter" || p.type === "over") dragOver = true;
@@ -490,8 +591,12 @@
         }
       }),
     ];
-    getSettings()
-      .then((s) => {
+    Promise.all([
+      Promise.all(unlisten).catch(() => null),
+      getSettings().catch(() => null),
+      initialFile().catch(() => null),
+    ]).then(([, s, f]) => {
+      if (s) {
         let stored: string | null = null;
         try {
           stored = localStorage.getItem("shrink.targetMb");
@@ -515,13 +620,10 @@
           settings = s;
         }
         targetMb = settings.targetMb;
-      })
-      .catch(() => {})
+      }
       // "Open in shrink": open the clip once the settings are in, so it starts with them
-      .then(() => initialFile())
-      .then((f) => {
-        if (f) openPath(f);
-      });
+      if (f) openPath(f);
+    });
     return () => unlisten.forEach((u) => u.then((f) => f()));
   });
 </script>
@@ -596,7 +698,7 @@
             ? { src: fileUrl(prepared), start: active.start, end: active.end }
             : null}
           oncompareerror={() => {
-            comparing = false;
+            comparingKey = "";
             error = "Unable to play the compressed preview.";
           }}
         />
@@ -630,8 +732,12 @@
           duration={info.duration}
           {currentTime}
           onseek={(t) => {
-            if (active && (t < active.start || t >= active.end)) comparing = false;
+            if (active && (t < active.start || t >= active.end)) comparingKey = "";
             player?.seek(t);
+          }}
+          onscrub={(t) => {
+            if (active && (t < active.start || t >= active.end)) comparingKey = "";
+            player?.scrub(t);
           }}
           peaks={useWave ? peaks : []}
           thumbs={view.thumbs ? fileUrl(view.thumbs) : null}
@@ -656,11 +762,11 @@
         {copied}
         {comparing}
         onprepare={prepare}
-        onstop={invalidate}
+        onstop={stopPrepare}
         {source}
         tracks={info.audioTracks}
         count={sections.length}
-        encoder={view.encoder}
+        encoder={view.encoder ?? detectedEncoder}
         {phase}
         {progress}
         {outcomes}

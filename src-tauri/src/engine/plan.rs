@@ -6,6 +6,8 @@ use super::probe::ClipInfo;
 use super::quality::{self, Format};
 use super::{EngineError, Result};
 use serde::{Deserialize, Serialize};
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 /// Sections shorter than this are treated as empty.
@@ -43,6 +45,10 @@ pub struct ExportRequest {
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum JobKind {
     Copy,
+    /// Container remux for preview proxies (e.g. OBS MKV with 8-bit 4:2:0 H.264 to MP4).
+    Remux {
+        copy_audio: bool,
+    },
     Encode {
         encoder: Encoder,
         video_bitrate: u64,
@@ -50,6 +56,24 @@ pub enum JobKind {
         target_bytes: Option<u64>,
         scale: Option<Format>,
         gop: Option<u32>,
+        /// Use hardware decode + GPU scaling (currently enabled only for verified NVENC batch slots).
+        #[serde(skip)]
+        hw_decode: bool,
+        /// Fast single-pass low-latency encoder preset for preview proxies.
+        #[serde(skip)]
+        fast_proxy: bool,
+        /// Optional thread cap for parallel CPU x264 encodes.
+        #[serde(skip)]
+        threads: Option<u32>,
+        /// Source video format used to skip no-op scale or fps filters.
+        #[serde(skip)]
+        source_format: Option<Format>,
+        /// Source pixel format used to gate zscale and 10-bit GPU conversion.
+        #[serde(skip)]
+        source_pix_fmt: String,
+        /// Source video codec used to gate hardware decoding.
+        #[serde(skip)]
+        source_codec: String,
         #[serde(skip)]
         cuts: Vec<Section>,
     },
@@ -76,6 +100,18 @@ pub fn actual_start(keyframes: &[f64], start: f64) -> f64 {
         .take_while(|k| *k <= start + 1e-3)
         .last()
         .unwrap_or(0.0)
+}
+
+pub fn is_cuda_decodable(codec: &str) -> bool {
+    matches!(codec, "h264" | "hevc" | "vp9" | "av1" | "mpeg2video" | "vc1")
+}
+
+fn is_8bit_420(pix_fmt: &str) -> bool {
+    matches!(pix_fmt, "yuv420p" | "yuvj420p" | "nv12")
+}
+
+fn is_zscale_safe(pix_fmt: &str) -> bool {
+    matches!(pix_fmt, "yuv420p" | "yuvj420p" | "nv12" | "yuv420p10le" | "p010le")
 }
 
 pub fn plan(info: &ClipInfo, req: &ExportRequest, encoder: Encoder, exists: &dyn Fn(&Path) -> bool) -> Result<Vec<ExportJob>> {
@@ -144,6 +180,12 @@ fn plan_outputs(
                         target_bytes: Some(target_bytes),
                         scale: format.filter(|f| *f != source),
                         gop: None,
+                        hw_decode: false,
+                        fast_proxy: false,
+                        threads: None,
+                        source_format: Some(source),
+                        source_pix_fmt: info.pix_fmt.clone(),
+                        source_codec: info.video_codec.clone(),
                         cuts: if combine { group.to_vec() } else { Vec::new() },
                     };
                     (s.start, kind, "mp4")
@@ -167,6 +209,46 @@ fn plan_outputs(
 }
 
 impl ExportJob {
+    /// Content-addressed key for sharing prepared clips across Compare, Copy, and Export.
+    /// Hashes ONLY logical job identity (never execution scheduling flags like `hw_decode`,
+    /// `threads`, `clip_number`, or output path) so a single-clip Compare and a parallel
+    /// batch Export resolve to the exact same cache slot.
+    pub fn logical_cache_key(&self, source_size: u64, source_mtime_nanos: u128) -> u64 {
+        let mut h = DefaultHasher::new();
+        env!("CARGO_PKG_VERSION").hash(&mut h);
+        self.input.hash(&mut h);
+        source_size.hash(&mut h);
+        source_mtime_nanos.hash(&mut h);
+        ((self.start * 1_000_000.0).round() as i64).hash(&mut h);
+        ((self.duration * 1_000_000.0).round() as i64).hash(&mut h);
+        self.audio_tracks.hash(&mut h);
+        match &self.kind {
+            JobKind::Copy => 0u8.hash(&mut h),
+            JobKind::Remux { copy_audio } => {
+                1u8.hash(&mut h);
+                copy_audio.hash(&mut h);
+            }
+            JobKind::Encode {
+                encoder,
+                video_bitrate,
+                target_bytes,
+                scale,
+                gop,
+                fast_proxy,
+                ..
+            } => {
+                2u8.hash(&mut h);
+                encoder.ffmpeg_name().hash(&mut h);
+                video_bitrate.hash(&mut h);
+                target_bytes.hash(&mut h);
+                scale.map(|f| (f.width, f.height, (f.fps * 1000.0).round() as i64)).hash(&mut h);
+                gop.hash(&mut h);
+                fast_proxy.hash(&mut h);
+            }
+        }
+        h.finish()
+    }
+
     /// Full ffmpeg argument list (no shell involved, so any path is safe).
     pub fn args(&self) -> Vec<String> {
         let mut a: Vec<String> = ["-hide_banner", "-nostdin", "-y", "-v", "error", "-progress", "pipe:1", "-nostats"]
@@ -183,10 +265,48 @@ impl ExportJob {
                 }
                 a.extend(["-c", "copy", "-avoid_negative_ts", "make_zero"].map(String::from));
             }
-            JobKind::Encode { encoder, video_bitrate, scale, gop, cuts, .. } => {
+            JobKind::Remux { copy_audio } => {
+                a.extend(["-i".into(), path_arg(&self.input), "-map".into(), "0:v:0".into(), "-c:v".into(), "copy".into()]);
+                match self.audio_tracks.first() {
+                    Some(t) => {
+                        a.extend(["-map".into(), format!("0:a:{t}")]);
+                        if *copy_audio {
+                            a.extend(["-c:a".into(), "copy".into()]);
+                        } else {
+                            a.extend(["-c:a", "aac", "-b:a", "160k", "-ac", "2"].map(String::from));
+                        }
+                    }
+                    None => a.push("-an".into()),
+                }
+            }
+            JobKind::Encode {
+                encoder,
+                video_bitrate,
+                scale,
+                gop,
+                hw_decode,
+                fast_proxy,
+                threads,
+                source_format,
+                source_pix_fmt,
+                source_codec,
+                cuts,
+                ..
+            } => {
+                // Only use CUDA hardware decoding when explicitly scheduled on NVENC with a supported codec
+                let use_cuda = cuts.is_empty() && *hw_decode && *encoder == Encoder::Nvenc && is_cuda_decodable(source_codec);
+                if use_cuda {
+                    a.extend(["-hwaccel".into(), "cuda".into(), "-hwaccel_output_format".into(), "cuda".into()]);
+                }
                 let mut graph = Vec::new();
                 let (mut video_map, audio_map) = if cuts.is_empty() {
-                    a.extend(["-ss".into(), secs(self.start), "-i".into(), path_arg(&self.input), "-t".into(), secs(self.duration)]);
+                    if self.start > 0.0 {
+                        a.extend(["-ss".into(), secs(self.start)]);
+                    }
+                    a.extend(["-i".into(), path_arg(&self.input)]);
+                    if self.start > 0.0 || self.duration > 0.0 {
+                        a.extend(["-t".into(), secs(self.duration)]);
+                    }
                     ("0:v:0".to_string(), self.audio_input(0, &mut graph))
                 } else {
                     // Seek each input separately so long gaps need no decoding.
@@ -204,16 +324,50 @@ impl ExportJob {
                         usize::from(audio.is_some()), audio.as_deref().unwrap_or("")));
                     ("[joined]".to_string(), audio)
                 };
+                let mut vfilters: Vec<String> = Vec::new();
+                let (res_changed, fps_changed) = match (scale, source_format) {
+                    (Some(f), Some(src)) => (
+                        f.width != src.width || f.height != src.height,
+                        (f.fps - src.fps).abs() > 0.01,
+                    ),
+                    (Some(_), None) => (true, true),
+                    (None, _) => (false, false),
+                };
+
+                // Drop frames BEFORE scaling so discarded frames are never resized
                 if let Some(f) = scale {
+                    if fps_changed {
+                        vfilters.push(format!("fps={}", fps(f.fps)));
+                    }
+                }
+                if use_cuda {
+                    if let Some(f) = scale.filter(|_| res_changed) {
+                        let algo = if *fast_proxy { "bilinear" } else { "bicubic" };
+                        vfilters.push(format!("scale_cuda={}:{}:interp_algo={algo}:format=nv12", f.width, f.height));
+                    } else if !source_pix_fmt.is_empty() && !is_8bit_420(source_pix_fmt) {
+                        // 10-bit HEVC/AV1 needs GPU conversion to 8-bit nv12 for H.264 High profile
+                        vfilters.push("scale_cuda=format=nv12".into());
+                    }
+                } else if let Some(f) = scale.filter(|_| res_changed) {
+                    if *fast_proxy {
+                        vfilters.push(format!("scale={}:{}:flags=fast_bilinear", f.width, f.height));
+                    } else if is_zscale_safe(source_pix_fmt) {
+                        vfilters.push(format!("zscale={}:{}:f=spline36", f.width, f.height));
+                    } else {
+                        vfilters.push(format!("scale={}:{}:flags=bicubic", f.width, f.height));
+                    }
+                }
+
+                if !vfilters.is_empty() {
                     let input = filter_pad(&video_map);
-                    graph.push(format!("{input}scale={}:{}:flags=lanczos,fps={}[vout]", f.width, f.height, fps(f.fps)));
+                    graph.push(format!("{input}{}[vout]", vfilters.join(",")));
                     video_map = "[vout]".into();
                 }
                 if !graph.is_empty() {
                     a.extend(["-filter_complex".into(), graph.join(";")]);
                 }
                 a.extend(["-map".into(), video_map]);
-                a.extend(encoder.video_args(*video_bitrate, *gop));
+                a.extend(encoder.video_args_ex(*video_bitrate, *gop, use_cuda, *fast_proxy, *threads));
                 match audio_map {
                     Some(m) => {
                         a.extend(["-map".into(), m]);
@@ -223,7 +377,8 @@ impl ExportJob {
                 }
             }
         }
-        if self.is_mp4_family() {
+        // Keep +faststart on MP4 exports; skip second-pass file rewrite only on local proxy remuxes.
+        if self.is_mp4_family() && !matches!(self.kind, JobKind::Remux { .. }) {
             a.extend(["-movflags".into(), "+faststart".into()]);
         }
         a.push(path_arg(&self.output));
@@ -243,7 +398,7 @@ impl ExportJob {
         }
     }
 
-    fn is_mp4_family(&self) -> bool {
+    pub fn is_mp4_family(&self) -> bool {
         let ext = self.output.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
         matches!(ext.as_str(), "mp4" | "mov" | "m4v")
     }
@@ -289,8 +444,9 @@ mod tests {
             height: 1080,
             fps: 120.0,
             video_codec: "hevc".into(),
+            pix_fmt: "yuv420p".into(),
             audio_tracks: (0..tracks)
-                .map(|i| AudioTrack { index: i, channels: 2, title: None })
+                .map(|i| AudioTrack { index: i, channels: 2, title: None, codec: "aac".into() })
                 .collect(),
             keyframes: (0..70).map(|k| k as f64).collect(),
             start_time: 0.0,
@@ -441,16 +597,68 @@ mod tests {
     }
 
     #[test]
-    fn format_override_scales_and_changes_fps() {
+    fn format_override_drops_fps_before_scaling_and_omits_noop_stages() {
         let mode = Mode::Shrink {
             target_bytes: 10 * MIB,
             format: Some(Format { width: 1280, height: 720, fps: 60.0 }),
         };
         let a = jobs(&info(1, "mp4"), &req(&[(0.0, 30.0)], mode, &[0]))[0].args();
         let g = graph(&a);
-        assert!(g.contains("scale=1280:720"), "{g}");
-        assert!(g.contains("fps=60"), "{g}");
+        let fps_pos = g.find("fps=60").expect("fps=60");
+        let scale_pos = g.find("zscale=1280:720").expect("zscale=1280:720");
+        assert!(fps_pos < scale_pos, "fps must run before scaling: {g}");
         assert!(pair(&a, "-map", "[vout]"));
+
+        // FPS-only change skips scaling completely
+        let fps_only = Mode::Shrink {
+            target_bytes: 10 * MIB,
+            format: Some(Format { width: 1920, height: 1080, fps: 60.0 }),
+        };
+        let g_fps = graph(&jobs(&info(1, "mp4"), &req(&[(0.0, 30.0)], fps_only, &[0]))[0].args());
+        assert!(g_fps.contains("fps=60") && !g_fps.contains("scale"), "{g_fps}");
+
+        // Resolution-only change skips fps filter completely
+        let res_only = Mode::Shrink {
+            target_bytes: 10 * MIB,
+            format: Some(Format { width: 1280, height: 720, fps: 120.0 }),
+        };
+        let g_res = graph(&jobs(&info(1, "mp4"), &req(&[(0.0, 30.0)], res_only, &[0]))[0].args());
+        assert!(g_res.contains("zscale=1280:720") && !g_res.contains("fps="), "{g_res}");
+    }
+
+    #[test]
+    fn cuda_hw_decode_uses_gpu_scale_and_omits_cpu_pix_fmt() {
+        let mode = Mode::Shrink {
+            target_bytes: 10 * MIB,
+            format: Some(Format { width: 1280, height: 720, fps: 60.0 }),
+        };
+        let mut job = jobs(&info(1, "mp4"), &req(&[(5.0, 20.0)], mode, &[0])).remove(0);
+        if let JobKind::Encode { hw_decode, .. } = &mut job.kind {
+            *hw_decode = true;
+        }
+        let a = job.args();
+        assert!(pair(&a, "-hwaccel", "cuda"));
+        assert!(pair(&a, "-hwaccel_output_format", "cuda"));
+        let g = graph(&a);
+        assert!(g.contains("fps=60,scale_cuda=1280:720:interp_algo=bicubic:format=nv12"), "{g}");
+        assert!(!a.contains(&"-pix_fmt".to_string()));
+    }
+
+    #[test]
+    fn logical_cache_key_ignores_decode_and_thread_scheduling_flags() {
+        let mode = Mode::Shrink {
+            target_bytes: 10 * MIB,
+            format: Some(Format { width: 1280, height: 720, fps: 60.0 }),
+        };
+        let job_cpu = jobs(&info(1, "mp4"), &req(&[(5.0, 20.0)], mode, &[0])).remove(0);
+        let mut job_gpu = job_cpu.clone();
+        job_gpu.clip_number = 3;
+        job_gpu.output = PathBuf::from("other/clip 3.mp4");
+        if let JobKind::Encode { hw_decode, threads, .. } = &mut job_gpu.kind {
+            *hw_decode = true;
+            *threads = Some(4);
+        }
+        assert_eq!(job_cpu.logical_cache_key(1234, 5678), job_gpu.logical_cache_key(1234, 5678));
     }
 
     #[test]
