@@ -4,7 +4,7 @@ Open [the HTML mockups](index.html) in a desktop browser. Choose View Roll or Vi
 
 ## Cut
 
-Cut gives the timeline the full window width. Use it when you want to find a moment, set a size and paste the result into chat. It keeps the export controls on one line. Copy for Discord uses only the selected highlight. The Output menu starts at 10 MB. Choose another target or Original quality there. The mint outline marks the clip that Copy for Discord will use.
+Cut gives the timeline the full window width. Export clip uses the highlight outlined in mint. The Output menu starts at 10 MB. Choose another target or Original quality there.
 
 ## Roll
 
@@ -24,4 +24,10 @@ The [scalable mark](shrink.svg) redraws the [original orange sketch](shrink.png)
 
 ## Try a cut
 
-Click the waveform inside the second highlight. Press I to move its start or O to move its end. The demo rounds to whole seconds and keeps five seconds per highlight so the sample controls stay readable. These limits apply only to the mockups. Choose a size and click Copy for Discord to preview the selected clip. Roll previews all three files. The demo leaves your clipboard and files untouched.
+Click the waveform inside the second highlight. Press I to move its start or O to move its end. The demo rounds to whole seconds and keeps five seconds per highlight so the sample controls stay readable. These limits apply only to the mockups. Choose Export clip to review the selected clip and change the clipboard option. Roll previews all three files. The demo leaves your clipboard and files untouched.
+
+## Compare quality
+
+Select Compare and drag the divider or use the arrow keys. The left side shows the source still. The right side simulates detail loss by reducing the sample resolution. It cannot predict motion artifacts or show the actual export.
+
+The warning uses the selected highlight in both layouts. It follows the video data budget and quality thresholds in [quality.rs](../../src-tauri/src/engine/quality.rs) for the sample recording at 1440p and 60 frames per second. Try changing the 18 second highlight from 10 MB to 25 MB. Original quality turns off comparison.
