@@ -12,6 +12,32 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .manage(commands::AppState::default())
         .setup(|app| {
+            #[cfg(windows)]
+            {
+                use tauri::Manager;
+                use windows_sys::Win32::{
+                    System::LibraryLoader::GetModuleHandleW,
+                    UI::WindowsAndMessaging::{
+                        LoadIconW, SendMessageW, ICON_BIG, IDI_APPLICATION, WM_SETICON,
+                    },
+                };
+
+                // Tauri sets the small window icon. Windows also uses a large icon for the taskbar.
+                if let Some(window) = app.get_webview_window("main") {
+                    let hwnd = window.hwnd()?.0;
+                    // SAFETY: Tauri embeds icon 32512 in this module. LoadIconW returns a
+                    // shared icon that stays valid for the lifetime of the window.
+                    unsafe {
+                        let module = GetModuleHandleW(std::ptr::null());
+                        if !module.is_null() {
+                            let icon = LoadIconW(module, IDI_APPLICATION);
+                            if !icon.is_null() {
+                                SendMessageW(hwnd, WM_SETICON, ICON_BIG as usize, icon as isize);
+                            }
+                        }
+                    }
+                }
+            }
             let handle = app.handle().clone();
             std::thread::spawn(move || commands::warm_up(&handle));
             Ok(())
