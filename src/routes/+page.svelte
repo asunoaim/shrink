@@ -544,7 +544,7 @@
       <button class="btn ghost small" onclick={closeSettings}>← Back</button>
     {:else}
       <button class="icon" title="Keyboard shortcuts" aria-label="Keyboard shortcuts" onclick={() => shortcuts.showModal()}>
-        <svg viewBox="0 0 24 24" width="19" fill="none" stroke="currentColor" stroke-width="1.7">
+        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7">
           <rect x="2" y="5" width="20" height="14" rx="3" /><path
             d="M6 9h1m3 0h1m3 0h1m2 0h1M6 12h1m3 0h1m3 0h1m2 0h1M9 15h6"
           />
@@ -558,7 +558,10 @@
         onclick={openSettings}
         disabled={phase === "exporting" || !!job}
       >
-        ⚙
+        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round">
+          <path d="M10 2h4l.6 2.8 2.1 1.2 2.7-.9 2 3.5-2.1 1.9v3l2.1 1.9-2 3.5-2.7-.9-2.1 1.2L14 22h-4l-.6-2.8L7.3 18l-2.7.9-2-3.5 2.1-1.9v-3L2.6 8.6l2-3.5 2.7.9 2.1-1.2Z" />
+          <circle cx="12" cy="12" r="3.5" />
+        </svg>
       </button>
     {/if}
     {#if screen === "editor" && info}
@@ -730,6 +733,8 @@
     display: none;
   }
   .icon {
+    padding: 0;
+    flex: none;
     width: 28px; /* geometry */
     height: 28px; /* geometry */
     border-radius: var(--r-sm);
