@@ -37,6 +37,8 @@
   import { clampTarget, doneOutputs, mergeRetry } from "$lib/exporting";
   import { keyAction } from "$lib/keys";
   import { DEFAULT_SETTINGS, initialTracks, migrateTargetMb, resolveOutDir } from "$lib/settings";
+  import { record, restore, type History } from "$lib/history";
+  import type { MarkState } from "$lib/sections";
   import { longest, markIn, markOut, neighbour, numbered, removeSection, type Section } from "$lib/sections";
   import Player from "$lib/components/Player.svelte";
   import Timeline from "$lib/components/Timeline.svelte";
@@ -91,9 +93,30 @@
   let player: Player | undefined = $state();
   let currentTime = $state(0);
   let paused = $state(true);
-  let sections: Section[] = $state([]);
+  let sections: Section[] = $state.raw([]);
   let selected: number | null = $state(null);
   let pendingIn: number | null = $state(null);
+
+  let history: History = $state.raw({ undo: [], redo: [] });
+  let gesture: MarkState | null = $state.raw(null);
+  let looping = $state(false);
+
+  function snapshot(): MarkState {
+    return { sections, selected, pendingIn };
+  }
+
+  function finishGesture() {
+    if (gesture) history = record(history, gesture, snapshot());
+    gesture = null;
+  }
+
+  function changeHistory(direction: "undo" | "redo") {
+    if (gesture || phase === "exporting") return;
+    const result = restore(history, direction);
+    if (!result) return;
+    history = result.history;
+    ({ sections, selected, pendingIn } = result.state);
+  }
 
   // export settings: every clip starts in Original; the size is remembered
   let mode: "original" | "shrink" = $state("original");
@@ -126,6 +149,19 @@
   const active = $derived(
     orderedCuts.find((c) => c.id === selected) ?? (orderedCuts.length === 1 ? orderedCuts[0] : undefined),
   );
+  $effect(() => {
+    if (!active) looping = false;
+  });
+
+  function toggleLoop() {
+    if (!active) return;
+    looping = !looping;
+    if (looping) {
+      player?.seek(active.start);
+      if (paused) player?.toggle();
+    }
+  }
+
   let job = $state<"copy" | "combine" | "compare" | null>(null);
   let jobKey = "";
   let fraction = $state(0);
@@ -238,8 +274,11 @@
   }
   function mark(edge: "in" | "out") {
     if (!info || phase !== "idle") return;
+    if (gesture) return;
+    const before = snapshot();
     const apply = edge === "in" ? markIn : markOut;
-    ({ sections, pendingIn, selected } = apply({ sections, pendingIn, selected }, currentTime, info.duration));
+    ({ sections, pendingIn, selected } = apply(before, currentTime, info.duration));
+    history = record(history, before, snapshot());
   }
 
   // size advice follows the longest section, the target and the audio choice (rAF-coalesced during drags)
@@ -294,6 +333,9 @@
       const needsProactiveProxy = PROXY_CONTAINERS.has(v.info.containerExt.toLowerCase());
       src = needsProactiveProxy ? "" : fileUrl(v.info.path);
       advice = null;
+      history = { undo: [], redo: [] };
+      gesture = null;
+      looping = false;
       sections = [];
       selected = null;
       pendingIn = null;
@@ -485,6 +527,7 @@
     }
     const target = e.target as HTMLElement;
     if (!info || screen !== "editor") return;
+    if (e.altKey || e.metaKey || gesture) return;
     const action = keyAction(e.key, {
       typing:
         target.tagName === "SELECT" ||
@@ -493,11 +536,19 @@
       buttonFocusedByKeyboard: target.tagName === "BUTTON" && !focusByPointer,
       exporting: phase === "exporting",
       shift: e.shiftKey,
+      ctrl: e.ctrlKey,
     });
     if (!action) return;
     e.preventDefault();
     const frame = 1 / (info.fps || 60);
     switch (action.kind) {
+      case "undo":
+      case "redo":
+        changeHistory(action.kind);
+        break;
+      case "loop":
+        if (!e.repeat) toggleLoop();
+        break;
       case "jump":
         jump(action.dir);
         break;
@@ -515,11 +566,15 @@
         break;
       case "remove":
         if (selected !== null) {
+          const before = snapshot();
           sections = removeSection(sections, selected);
           selected = null;
+          looping = false;
+          history = record(history, before, snapshot());
         }
         break;
       case "clear":
+        looping = false;
         selected = null;
         pendingIn = null;
         break;
@@ -639,6 +694,9 @@
   <p>I / O &nbsp; Mark the start or end</p>
   <p>Q / E &nbsp; Previous or next highlight</p>
   <p>Space &nbsp; Play or pause</p>
+  <p>L &nbsp; Loop the selected highlight</p>
+  <p>Ctrl+Z &nbsp; Undo a highlight edit</p>
+  <p>Ctrl+Y or Ctrl+Shift+Z &nbsp; Redo a highlight edit</p>
   <p>Left / Right &nbsp; Step one frame, or hold Shift for one second</p>
   <p>Mouse wheel &nbsp; Skip one second, or hold Shift for five</p>
   <p>Delete &nbsp; Remove the selected highlight</p>
@@ -693,6 +751,7 @@
           duration={info.duration}
           bind:currentTime
           bind:paused
+          loop={looping && !gesture ? active : undefined}
           onerror={onPlayerError}
           comparison={comparing && prepared && active
             ? { src: fileUrl(prepared), start: active.start, end: active.end }
@@ -703,8 +762,18 @@
           }}
         />
         <div class="transport">
-          <div>{fmtTime(currentTime)} <span class="muted"> / {fmtTime(info.duration)}</span></div>
           <div class="controls">
+            <div>{fmtTime(currentTime)} <span class="muted"> / {fmtTime(info.duration)}</span></div>
+            <button aria-label="Undo" title="Undo (Ctrl+Z)" disabled={!history.undo.length || phase === "exporting" || !!gesture}
+              onclick={() => changeHistory("undo")}>
+              <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M9 4 3 10l6 6M3 10h11a6 6 0 0 1 6 6v3" /></svg>
+            </button>
+            <button aria-label="Redo" title="Redo (Ctrl+Y)" disabled={!history.redo.length || phase === "exporting" || !!gesture}
+              onclick={() => changeHistory("redo")}>
+              <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m15 4 6 6-6 6m6-6H10a6 6 0 0 0-6 6v3" /></svg>
+            </button>
+          </div>
+          <div class="controls playback">
             <button aria-label="Previous highlight" disabled={!sections.length} onclick={() => jump(-1)}>
               <svg viewBox="0 0 24 24"><path d="M5 5v14m14 0L9 12l10-7z" /></svg>
             </button>
@@ -715,6 +784,10 @@
             </button>
             <button aria-label="Next highlight" disabled={!sections.length} onclick={() => jump(1)}>
               <svg viewBox="0 0 24 24"><path d="M19 5v14M5 19l10-7L5 5z" /></svg>
+            </button>
+            <button class="loop" aria-label="Loop highlight" title="Loop highlight (L)" aria-pressed={looping}
+              disabled={!active} onclick={toggleLoop}>
+              <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m15 2 4 4-4 4M19 6H7a4 4 0 0 0-4 4v2m6 10-4-4 4-4m-4 4h12a4 4 0 0 0 4-4v-2" /></svg>
             </button>
           </div>
           <div class="controls">
@@ -745,6 +818,9 @@
           showActualStart={mode === "original" && keyframesReady}
           activeId={active?.id}
           {pendingIn}
+          locked={phase === "exporting"}
+          oneditstart={() => (gesture = snapshot())}
+          oneditend={finishGesture}
           bind:sections
           bind:selected
         />
@@ -923,6 +999,17 @@
     fill: none;
     stroke: currentColor;
     stroke-width: 1.6;
+  }
+  .playback {
+    position: relative;
+  }
+  .loop {
+    position: absolute;
+    left: calc(100% + var(--s2));
+  }
+  .controls button[aria-pressed="true"] {
+    color: var(--accent);
+    background: var(--accent-soft);
   }
   .controls .play {
     border-radius: 50%;

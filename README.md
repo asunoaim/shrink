@@ -34,7 +34,10 @@ Copy and Compare use temporary files. shrink removes files older than seven days
 
 | Key | Action |
 |---|---|
-| Space | Play / pause (plays on past the highlight's end) |
+| Space | Play or pause. Playback continues past the highlight unless Loop is on. |
+| L | Start looping the active highlight from its start. Press L again to keep playing past the end. |
+| Ctrl+Z | Undo a highlight edit. Each drag counts as one edit. |
+| Ctrl+Y or Ctrl+Shift+Z | Redo a highlight edit. Opening another recording clears the history. |
 | E / Q | Jump to the next / previous highlight's start |
 | Click a highlight | Select it; the playhead goes where you clicked |
 | Mouse wheel on the timeline | Skip 1 s (Shift: 5 s) |
