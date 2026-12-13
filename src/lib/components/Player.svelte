@@ -2,6 +2,7 @@
   let {
     src,
     comparison,
+    loop,
     oncompareerror,
     duration,
     currentTime = $bindable(0),
@@ -9,6 +10,7 @@
     onerror,
   }: {
     src: string;
+    loop?: { start: number; end: number };
     comparison: { src: string; start: number; end: number } | null;
     oncompareerror: () => void;
     duration: number;
@@ -46,7 +48,12 @@
   });
 
   $effect(() => {
-    if (!comparison || !video) return;
+    if (!video) return;
+    if (loop && video.ended) return;
+    if (loop && !paused && (currentTime >= loop.end || currentTime < loop.start - 0.001)) {
+      seek(loop.start);
+    }
+    if (!comparison) return;
     if (currentTime >= comparison.end || currentTime < comparison.start - 0.001) {
       pause();
       seek(comparison.start);
@@ -99,8 +106,18 @@
 
   export function toggle() {
     if (!video) return;
-    if (video.paused) video.play();
-    else video.pause();
+    if (video.paused) {
+      if (loop && (currentTime < loop.start || currentTime >= loop.end)) seek(loop.start);
+      video.play().catch(() => {});
+    } else video.pause();
+  }
+
+  // At the end of the source the browser can pause before the next animation frame.
+  function onEnded() {
+    if (loop && video?.ended) {
+      seek(loop.start);
+      video.play().catch(() => {});
+    }
   }
 
   export function pause() {
@@ -124,7 +141,7 @@
     }}
     onplay={() => (paused = false)}
     onpause={() => (paused = true)}
-    onended={() => (paused = true)}
+    onended={onEnded}
     ontimeupdate={onTimeUpdate}
     onseeked={onSeeked}
     onerror={() => onerror?.()}

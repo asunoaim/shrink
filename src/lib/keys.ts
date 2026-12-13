@@ -7,11 +7,14 @@ export type KeyContext = {
   buttonFocusedByKeyboard: boolean;
   exporting: boolean;
   shift: boolean;
+  ctrl?: boolean;
 };
 
 export type KeyAction =
   | { kind: "jump"; dir: 1 | -1 }
   | { kind: "toggle" }
+  | { kind: "loop" }
+  | { kind: "undo" | "redo" }
   | { kind: "step"; unit: "frame" | "second"; dir: 1 | -1 }
   | { kind: "markIn" }
   | { kind: "markOut" }
@@ -21,8 +24,16 @@ export type KeyAction =
 export function keyAction(key: string, ctx: KeyContext): KeyAction | null {
   if (ctx.typing) return null;
   const k = key.length === 1 ? key.toLowerCase() : key;
+  if (ctx.ctrl) {
+    if (ctx.exporting) return null;
+    if (k === "z") return { kind: ctx.shift ? "redo" : "undo" };
+    return k === "y" ? { kind: "redo" } : null;
+  }
   let action: KeyAction | null = null;
   switch (k) {
+    case "l":
+      action = { kind: "loop" };
+      break;
     case "q":
       action = { kind: "jump", dir: -1 };
       break;
@@ -51,6 +62,6 @@ export function keyAction(key: string, ctx: KeyContext): KeyAction | null {
       break;
   }
   // while exporting, the preview stays usable but the highlights are locked
-  if (ctx.exporting && action && !["jump", "toggle", "step"].includes(action.kind)) return null;
+  if (ctx.exporting && action && !["jump", "toggle", "step", "loop"].includes(action.kind)) return null;
   return action;
 }
