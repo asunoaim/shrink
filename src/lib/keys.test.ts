@@ -39,3 +39,26 @@ describe("keyAction", () => {
     expect(keyAction("Escape", idle)).toEqual({ kind: "clear" });
   });
 });
+
+describe("editing shortcuts", () => {
+  const ctrl = { ...idle, ctrl: true };
+  it("supports both redo shortcuts and leaves plain Z and Y alone", () => {
+    expect(keyAction("z", ctrl)?.kind).toBe("undo");
+    expect(keyAction("Z", { ...ctrl, shift: true })?.kind).toBe("redo");
+    expect(keyAction("y", ctrl)?.kind).toBe("redo");
+    expect(keyAction("z", idle)).toBeNull();
+    expect(keyAction("y", idle)).toBeNull();
+  });
+  it("leaves input history alone and locks edits during export", () => {
+    for (const key of ["z", "y"]) {
+      expect(keyAction(key, { ...ctrl, typing: true })).toBeNull();
+      expect(keyAction(key, { ...ctrl, exporting: true })).toBeNull();
+    }
+  });
+  it("allows L during playback and export", () => {
+    expect(keyAction("l", idle)?.kind).toBe("loop");
+    expect(keyAction("L", { ...idle, exporting: true })?.kind).toBe("loop");
+    expect(keyAction("l", { ...idle, typing: true })).toBeNull();
+    expect(keyAction("l", ctrl)).toBeNull();
+  });
+});
