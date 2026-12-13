@@ -130,11 +130,19 @@
   });
 </script>
 
+{#snippet chevron()}
+  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <path d="m3 5.5 5 5 5-5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+  </svg>
+{/snippet}
+
 <div class="dock">
   {#if phase === "idle"}
+    {@const outputLabel = mode === "original" ? "Original quality" : showMb(targetMb) + " MB"}
     <div class="row">
-      <button class="btn ghost" popovertarget="output-options" aria-label="Output quality and size">
-        {mode === "original" ? "Original quality" : showMb(targetMb) + " MB"} <span class="muted">⌄</span>
+      <button class="btn ghost dropdown" popovertarget="output-options" aria-label={`Output quality and size: ${outputLabel}`}>
+        {outputLabel}
+        {@render chevron()}
       </button>
       <div id="output-options" class="options" bind:this={options} popover="auto">
         <div class="seg" role="radiogroup" aria-label="Export mode">
@@ -212,11 +220,14 @@
         {/if}
       </div>
       {#if tracks.length === 1}
-        <button class="audio" aria-pressed={selectedTracks.length > 0} onclick={() => toggleTrack(tracks[0].index)}>
+        <button class="btn ghost audio" aria-pressed={selectedTracks.length > 0} onclick={() => toggleTrack(tracks[0].index)}>
           <i></i>Audio
         </button>
       {:else if tracks.length >= 2}
-        <button class="btn ghost" popovertarget="tracks">Audio · {selectedTracks.length}</button>
+        <button class="btn ghost dropdown" popovertarget="tracks">
+          Audio · {selectedTracks.length}
+          {@render chevron()}
+        </button>
         <div class="options" id="tracks" popover="auto">
           <div class="chips" aria-label="Audio tracks">
             {#each tracks as t}
@@ -282,9 +293,7 @@
             title="More copy options"
             popovertarget="copy-options"
           >
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path d="m4 6 4 4 4-4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
-            </svg>
+            {@render chevron()}
           </button>
           <div id="copy-options" popover="auto" bind:this={copyOptions}>
             <button
@@ -417,6 +426,28 @@
     border-top: 1px solid var(--line);
     margin-top: var(--s2);
   }
+  .row > .btn,
+  .copy-group > .btn {
+    height: 36px; /* geometry */
+  }
+  .row > .btn {
+    padding-inline: var(--s3);
+  }
+  .dropdown:not(:focus-visible):has(+ .options:popover-open) {
+    border-color: var(--accent);
+  }
+  [popovertarget="output-options"] {
+    anchor-name: --output-options;
+  }
+  #output-options {
+    position-anchor: --output-options;
+  }
+  [popovertarget="tracks"] {
+    anchor-name: --tracks;
+  }
+  #tracks {
+    position-anchor: --tracks;
+  }
   .options {
     background: var(--panel);
     color: var(--text);
@@ -424,7 +455,7 @@
     padding: var(--s4);
     border-radius: var(--r-md);
     position: fixed;
-    inset: auto auto 84px var(--s4); /* geometry */
+    inset: auto auto calc(anchor(top) + var(--s2)) anchor(left);
     margin: 0;
     box-shadow: var(--shadow);
     width: min(420px, 90%); /* geometry */
@@ -448,6 +479,7 @@
     font-variant-numeric: tabular-nums;
   }
   .copy,
+  .dropdown,
   .audio {
     display: flex;
     align-items: center;
@@ -503,7 +535,6 @@
   .copy {
     position: relative;
     width: 104px; /* geometry */
-    height: 42px; /* geometry */
     padding: 0;
   } /* geometry */
   .copy.working {
@@ -525,11 +556,6 @@
   progress::-webkit-progress-value {
     background: var(--accent);
     border-radius: var(--r-sm);
-  }
-  .audio {
-    border: none;
-    background: none;
-    padding: var(--s1);
   }
   .audio i {
     display: flex;
@@ -814,7 +840,7 @@
       gap: var(--s2);
       flex-wrap: wrap;
     }
-    .row .btn {
+    .row > .btn {
       padding-inline: var(--s2);
     }
     .row .summary {
