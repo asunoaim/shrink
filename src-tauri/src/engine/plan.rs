@@ -223,7 +223,7 @@ impl ExportJob {
         ((self.duration * 1_000_000.0).round() as i64).hash(&mut h);
         self.audio_tracks.hash(&mut h);
         match &self.kind {
-            JobKind::Copy => 0u8.hash(&mut h),
+            JobKind::Copy => "copy-presentation-end-v1".hash(&mut h),
             JobKind::Remux { copy_audio } => {
                 1u8.hash(&mut h);
                 copy_audio.hash(&mut h);
@@ -256,14 +256,29 @@ impl ExportJob {
             .to_vec();
         match &self.kind {
             JobKind::Copy => {
-                // a hair past the keyframe, so float noise can't pick the one before it
-                a.extend(["-ss".into(), secs(self.start + 0.001)]);
+                // Seek just past the keyframe, then restore that offset on output.
+                const SEEK_PAD: f64 = 0.001;
+                a.extend(["-ss".into(), secs(self.start + SEEK_PAD)]);
                 a.extend(["-i".into(), path_arg(&self.input), "-t".into(), secs(self.duration)]);
                 a.extend(["-map".into(), "0:v:0".into()]);
                 for t in &self.audio_tracks {
                     a.extend(["-map".into(), format!("0:a:{t}")]);
                 }
-                a.extend(["-c", "copy", "-avoid_negative_ts", "make_zero"].map(String::from));
+                a.extend(["-c".into(), "copy".into(), "-output_ts_offset".into(), secs(SEEK_PAD)]);
+                // FFmpeg's noise filter can drop whole packets without changing their bytes.
+                // Some containers seek early. Register 0 opens at the requested keyframe.
+                // -t uses decode time, so a future reference can arrive before pictures
+                // that need it. Register 1 stops the copy at that reference for good.
+                let pad = secs(SEEK_PAD);
+                let time = format!("(pts+round({pad}/tb))*tb");
+                let started = format!("st(0,max(ld(0),key*gte({time},-0.0005)))");
+                let end = secs(self.duration);
+                let stopped = format!("st(1,max(ld(1),gte({time},{end}-0.000001)))");
+                a.extend(["-bsf:v".into(), format!("noise=drop='if({started},{stopped},1)'")]);
+                if self.start > 0.0 && !self.audio_tracks.is_empty() {
+                    // Keep the audio packet that overlaps the cut, but discard earlier audio.
+                    a.extend(["-bsf:a".into(), format!("noise=drop='lte((pts+duration)*tb,-{pad})'")]);
+                }
             }
             JobKind::Remux { copy_audio } => {
                 a.extend(["-i".into(), path_arg(&self.input), "-map".into(), "0:v:0".into(), "-c:v".into(), "copy".into()]);
