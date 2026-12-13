@@ -14,6 +14,9 @@
     keyframes,
     showActualStart,
     pendingIn,
+    oneditstart,
+    oneditend,
+    locked,
     sections = $bindable([]),
     selected = $bindable(null),
   }: {
@@ -27,6 +30,9 @@
     keyframes: number[];
     showActualStart: boolean;
     pendingIn: number | null;
+    oneditstart: () => void;
+    oneditend: () => void;
+    locked: boolean;
     sections?: Section[];
     selected?: number | null;
   } = $props();
@@ -152,6 +158,7 @@
     e.stopPropagation();
     if (track) trackRect = track.getBoundingClientRect();
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    if (d.kind !== "scrub") oneditstart();
     drag = d;
   }
 
@@ -163,18 +170,25 @@
   function onTrackDown(e: PointerEvent) {
     if (track) trackRect = track.getBoundingClientRect();
     const t = timeAt(e);
+    if (locked) return onScrubDown(e);
     begin(e, { kind: "draw", from: t, to: t, x0: e.clientX, moved: false });
   }
 
   function onSectionDown(e: PointerEvent, s: Section) {
-    selected = s.id;
+    if (e.button !== 0) return;
+    if (locked) {
+      selected = s.id;
+      return onScrubDown(e);
+    }
     if (track) trackRect = track.getBoundingClientRect();
     begin(e, { kind: "move", id: s.id, t0: timeAt(e), base: sections, x0: e.clientX, moved: false });
+    selected = s.id;
   }
 
   function onEdgeDown(e: PointerEvent, s: Section, edge: Edge) {
-    selected = s.id;
+    if (locked || e.button !== 0) return;
     begin(e, { kind: "resize", id: s.id, edge });
+    selected = s.id;
   }
 
   function onWheel(e: WheelEvent) {
@@ -225,6 +239,7 @@
       // a click on a section selects it and puts the playhead where you clicked (Q/E jump to starts)
       onseek(timeAt(e));
     }
+    if (drag.kind !== "scrub") oneditend();
     drag = null;
   }
 </script>
