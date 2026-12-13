@@ -132,9 +132,13 @@
 
 <div class="dock">
   {#if phase === "idle"}
+    {@const outputLabel = mode === "original" ? "Original quality" : showMb(targetMb) + " MB"}
     <div class="row">
-      <button class="btn ghost" popovertarget="output-options" aria-label="Output quality and size">
-        {mode === "original" ? "Original quality" : showMb(targetMb) + " MB"} <span class="muted">⌄</span>
+      <button class="btn ghost output" popovertarget="output-options" aria-label={`Output quality and size: ${outputLabel}`}>
+        {outputLabel}
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path d="m3 5.5 5 5 5-5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
       </button>
       <div id="output-options" class="options" bind:this={options} popover="auto">
         <div class="seg" role="radiogroup" aria-label="Export mode">
@@ -416,6 +420,16 @@
     padding: var(--s4);
     border-top: 1px solid var(--line);
     margin-top: var(--s2);
+  }
+  .btn.output {
+    display: flex;
+    align-items: center;
+    gap: var(--s4);
+    padding-inline: var(--s3);
+    background: var(--panel);
+  }
+  .output:not(:focus-visible):has(+ .options:popover-open) {
+    border-color: var(--accent);
   }
   .options {
     background: var(--panel);
