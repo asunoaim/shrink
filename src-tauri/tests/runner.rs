@@ -28,7 +28,7 @@ fn frame_hashes(t: &Tools, file: &Path, ss: f64, n: u32) -> Vec<String> {
         .cmd(Tool::Ffmpeg)
         .args(["-v", "error", "-ss", &ss.to_string(), "-i"])
         .arg(file)
-        .args(["-map", "0:v:0", "-frames:v", &n.to_string(), "-f", "framemd5", "-"])
+        .args(["-map", "0:v:0", "-frames:v", &n.to_string(), "-fps_mode", "passthrough", "-f", "framemd5", "-"])
         .output()
         .unwrap();
     String::from_utf8_lossy(&out.stdout)
@@ -51,13 +51,53 @@ fn original_export_is_lossless_from_the_keyframe() {
     let out = run_ok(&jobs[0]);
 
     let info = probe(&t, &out).unwrap();
-    // copy keeps whole packets, so the end can run a few frames long
-    assert!((info.duration - 3.0).abs() < 0.15, "duration {}", info.duration);
+    // The final audio packet can extend a little past the video.
+    assert!((info.duration - 3.0).abs() < 0.025, "duration {}", info.duration);
     assert_eq!(info.audio_tracks.len(), 2, "tracks stay separate");
 
-    let expected = frame_hashes(&t, &src, 3.0, 30);
-    assert_eq!(expected.len(), 30);
-    assert_eq!(frame_hashes(&t, &out, 0.0, 30), expected);
+    let expected = frame_hashes(&t, &src, 3.0, 180);
+    assert_eq!(expected.len(), 180);
+    assert_eq!(frame_hashes(&t, &out, 0.0, 200), expected);
+}
+
+#[test]
+fn original_trim_stops_before_the_next_reference_frame() {
+    let t = common::tools();
+    let dir = common::out_dir();
+    let src = common::fixture_no_audio();
+    let expected = frame_hashes(&t, &src, 1.0, 120);
+    assert_eq!(expected.len(), 120);
+    let cuts = [(1.0, 3.0), (1.0, 1.0 + 118.0 / 60.0)];
+    let jobs = jobs_for(&src, dir.path(), &cuts, Mode::Original, &[], Encoder::X264);
+    for (job, limit) in jobs.iter().zip([120, 118]) {
+        let out = run_ok(job);
+        let frames = frame_hashes(&t, &out, 0.0, 140);
+        // Between reference frames the last few pictures can depend on a later one.
+        let min = if limit == 120 { 120 } else { limit - 3 };
+        assert!((min..=limit).contains(&frames.len()), "got {} frames for {limit}", frames.len());
+        assert_eq!(frames, expected[..frames.len()]);
+        let duration = probe(&t, &out).unwrap().duration;
+        assert!((duration - frames.len() as f64 / 60.0).abs() < 0.001, "duration {duration}");
+    }
+}
+
+#[test]
+fn original_mkv_trim_keeps_the_requested_interval_after_an_early_seek() {
+    let t = common::tools();
+    let dir = common::out_dir();
+    let src = dir.path().join("source.mkv");
+    let status = t.cmd(Tool::Ffmpeg)
+        .args(["-v", "error", "-i"]).arg(common::fixture_two_tracks())
+        .args(["-map", "0", "-c", "copy"]).arg(&src).status().unwrap();
+    assert!(status.success());
+    let job = &jobs_for(&src, dir.path(), &[(1.1, 3.0)], Mode::Original, &[0, 1], Encoder::X264)[0];
+    let out = run_ok(job);
+    let expected = frame_hashes(&t, &src, 1.0, 120);
+    assert_eq!(expected.len(), 120);
+    assert_eq!(frame_hashes(&t, &out, 0.0, 140), expected);
+    let info = probe(&t, &out).unwrap();
+    assert_eq!(info.audio_tracks.len(), 2);
+    assert!((info.duration - 2.0).abs() < 0.05, "duration {}", info.duration);
 }
 
 #[test]
