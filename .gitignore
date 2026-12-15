@@ -17,3 +17,9 @@ src-tauri/ffmpeg/
 
 # design audits (local)
 DESIGN-IS-*/
+
+# Local Impeccable installation, consent and scan results
+/.agents/skills/impeccable
+/.impeccable/config.local.json
+/.impeccable/hook.cache.json
+/.impeccable/hook.pending.json
