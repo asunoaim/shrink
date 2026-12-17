@@ -40,7 +40,14 @@ Users open a local recording and drag on the timeline or press **I** and **O** t
 
 ## Product principles
 
-- Keep copying a single highlight one click away.
-- Show how a smaller file affects quality before users export.
-- Make it clear whether a size limit covers one highlight or the whole combined video.
-- Let users save clips without changing their clipboard.
+Use this order when priorities compete.
+
+1. Minimize the time from opening a recording to sharing a clip. Keep **Copy** one click away.
+2. Fit the upload limit while preserving as much quality as possible. Make it clear whether the limit covers one highlight or the combined video.
+3. Make sharing easy without any knowledge of compression. Choose sensible defaults and let people adjust them when they want to.
+
+Keep **Compare** easy to find and optional. Preparing a preview should never delay a quick copy. Let people save clips without changing their clipboard.
+
+## Scope
+
+Keep shrink focused on clipping and sharing. Improve speed, reliability and quality before adding features. Leave unrelated editing tasks to other tools.
