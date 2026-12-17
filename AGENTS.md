@@ -8,6 +8,4 @@ Use the same file in `docs/releases/` for the app, the updater and the GitHub re
 
 # Design checks
 
-Codex runs Impeccable after interface edits and checks the edited files again at the end of the turn. It skips these checks if the project has no local installation in `.agents/skills/impeccable`.
-
-To enable checks in a fresh checkout, run `npx impeccable install --project --providers=codex`. Open a new Codex session and review the commands in `/hooks` before approving them.
+Keep automatic Impeccable hooks off. Skip hook setup and repair prompts, which can change settings for other agents. Manual scans are optional.
