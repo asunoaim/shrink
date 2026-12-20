@@ -24,7 +24,7 @@ Windows may show "Windows protected your PC" because the installer isn't signed 
 1. Drop a clip on the window, or right-click a video → **Show more options → Open in shrink**.
 2. Drag across the timeline to mark a highlight, or press **I** (start) and **O** (end). Repeat to mark more highlights.
 3. Open the output menu at the bottom left. Choose **Original quality** or **Shrink to size** and pick a size per output file.
-4. To check compression, select a highlight and click **Compare**. Drag the divider to compare the recording with the compressed video. Click **Close comparison** to return to the recording.
+4. To check compression, select a highlight and click **Compare**. Drag the divider to compare the recording with the compressed video. While the preview is preparing, click **Copy** to copy the clip as soon as it’s ready and skip opening the comparison. Click **Close comparison** to return to the recording.
 5. Click **Copy** to prepare the selected highlight. Once the button says **Copied**, paste the file with Ctrl+V. Changing the cut, size, format or audio clears the status.
    With two or more clips, click the arrow beside **Copy** and choose **Combine and copy** to paste one video in timeline order. Original quality can include extra footage before each cut. Shrink to size applies the limit to the whole combined video. Export still applies it to each separate file.
 6. Click **Export** to save all highlights. Settings control the folder and whether Export also copies the files.
