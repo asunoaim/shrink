@@ -216,8 +216,7 @@
           </div>
         {:else}
           <div class="size note">
-            Same quality as the recording. Clips can start up to a second early, the closest point where a cut stays
-            lossless.
+            Your clip may start before your mark. How much earlier depends on the recording.
           </div>
         {/if}
       </div>
