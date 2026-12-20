@@ -107,7 +107,6 @@
     const barW = Math.max(1, (cssW - gap * (n - 1)) / n);
 
     ctx.fillStyle = color;
-    ctx.globalAlpha = 0.8;
     for (let i = 0; i < n; i++) {
       const ratio = Math.max(0.04, Math.sqrt(peaks[i] / peakMax));
       const h = innerH * ratio;
@@ -115,7 +114,6 @@
       const y = padTop + (innerH - h) / 2;
       ctx.fillRect(x, y, barW, h);
     }
-    ctx.globalAlpha = 1;
   });
 
   function scheduleScrub(t: number) {
@@ -368,15 +366,18 @@
     height: 58px; /* geometry */
     cursor: crosshair;
   }
+  .track:has(.wave) {
+    isolation: isolate;
+    background: var(--panel);
+    border-radius: var(--r-sm);
+  }
   .wave {
     position: absolute;
     inset: 0;
     width: 100%;
     height: 100%;
     display: block;
-    background: var(--panel);
     color: var(--muted);
-    border-radius: var(--r-sm);
     pointer-events: none;
   }
   .strip {
@@ -401,6 +402,21 @@
     background: var(--accent-strong);
     border: 2px solid var(--accent);
     border-inline-width: var(--r-sm);
+  }
+  /* Only the tint goes behind the bars. Keep borders and handles in front. */
+  .wave ~ .section {
+    background: none;
+  }
+  .wave ~ .section::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-radius: inherit;
+    background: var(--tint);
+  }
+  .wave ~ .section.selected::before {
+    background: color-mix(in srgb, var(--accent) 8%, transparent);
   }
   .section.drawing {
     border-style: dashed;
