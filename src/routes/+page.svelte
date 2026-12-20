@@ -163,7 +163,7 @@
   }
 
   let job = $state<"copy" | "combine" | "compare" | null>(null);
-  let jobKey = "";
+  let jobKey = $state("");
   let fraction = $state(0);
   let preparedMap = $state<Record<string, string>>({});
   let copiedKey = $state("");
@@ -175,6 +175,7 @@
       ? JSON.stringify([info.path, active.number, active.start, active.end, mode, targetMb, chosenFormat, selectedTracks])
       : "",
   );
+  const canCopyPreview = $derived(job === "compare" && !!activeCutKey && jobKey === activeCutKey);
   const prepared = $derived(activeCutKey ? (preparedMap[activeCutKey] ?? "") : "");
   const combinedKey = $derived(
     info && orderedCuts.length > 1
@@ -191,7 +192,8 @@
     const pendingKey = job === "combine" ? combinedKey : key;
     untrack(() => {
       if (comparingKey && comparingKey !== key) comparingKey = "";
-      if (job && jobKey !== pendingKey) {
+      if (job && jobKey && jobKey !== pendingKey) {
+        jobKey = "";
         revision++;
         void cancelExport().catch(() => {});
       }
@@ -199,6 +201,7 @@
   });
 
   function stopPrepare() {
+    jobKey = "";
     revision++;
     comparingKey = "";
     if (job) void cancelExport().catch(() => {});
@@ -214,6 +217,11 @@
   }
 
   async function prepare(action: "copy" | "combine" | "compare") {
+    // Copy takes over the same file and progress without opening the preview.
+    if (action === "copy" && canCopyPreview) {
+      job = "copy";
+      return;
+    }
     if (action === "compare" && comparing) {
       comparingKey = "";
       return;
@@ -243,7 +251,7 @@
         }));
       if (revision !== version || (combine ? combinedKey : activeCutKey) !== key) return;
       preparedMap = { ...preparedMap, [key]: file };
-      if (action !== "compare") {
+      if (job !== "compare") {
         await copyToClipboard([file]);
         if (revision === version && (combine ? combinedKey : activeCutKey) === key) copiedKey = key;
       } else {
@@ -834,6 +842,7 @@
         {combinedAdvice}
         {active}
         {job}
+        {canCopyPreview}
         {fraction}
         {copied}
         {comparing}
