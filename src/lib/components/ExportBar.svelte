@@ -13,6 +13,7 @@
     selectedTracks = $bindable([]),
     active,
     job,
+    canCopyPreview,
     fraction,
     copied,
     comparing,
@@ -40,6 +41,7 @@
     selectedTracks?: number[];
     active?: { number: number; start: number; end: number };
     job: "copy" | "combine" | "compare" | null;
+    canCopyPreview: boolean;
     fraction: number;
     copied: "copy" | "combine" | null;
     comparing: boolean;
@@ -270,9 +272,9 @@
         <button
           class="btn copy"
           class:working={job === "copy" || job === "combine"}
-          disabled={!active || !!job}
+          disabled={!active || (!!job && !canCopyPreview)}
           onclick={() => onprepare("copy")}
-          title="Copy the selected clip"
+          title={canCopyPreview ? "Copy when ready instead of opening Compare" : "Copy the selected clip"}
         >
           {#if job === "copy" || job === "combine"}
             {job === "copy" && mode === "original" ? "Preparing" : percent + "%"}
