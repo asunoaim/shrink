@@ -257,12 +257,17 @@
       <span class="grow"></span>
       {#if job}
         <button class="btn ghost small" onclick={onstop}>Cancel</button>
-      {:else if copied === "combine"}
-        <span class="summary" role="status">Copied {count} clips as one video</span>
-      {:else if active}
-        <span class="summary">Clip {active.number} · {(active.end - active.start).toFixed(1)}s</span>
       {:else}
-        <span class="muted">{count ? "Select a clip to copy" : "Drag on the timeline to mark a clip"}</span>
+        <div class="summary">
+          {#if active}
+            <span>Clip {active.number} · {(active.end - active.start).toFixed(1)}s</span>
+          {:else}
+            <span class="muted">{count ? "Select a clip to copy" : "Drag on the timeline to mark a clip"}</span>
+          {/if}
+          {#if copied === "combine"}
+            <span class="combined-status" role="status">Copied {count} clips as one video</span>
+          {/if}
+        </div>
       {/if}
       <button class="btn ghost" disabled={!count || !!job} onclick={onexport}>
         {count > 1 ? "Export " + count + " clips" : "Export"}
@@ -475,7 +480,14 @@
   .chips {
     flex-wrap: wrap;
   }
+  .combined-status {
+    color: var(--accent);
+    font-size: var(--t-sm);
+  }
   .summary {
+    display: grid;
+    text-align: right;
+    line-height: 1.35;
     white-space: nowrap;
     font-variant-numeric: tabular-nums;
   }
