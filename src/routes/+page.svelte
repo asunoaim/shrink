@@ -782,16 +782,30 @@
             </button>
           </div>
           <div class="controls playback">
-            <button aria-label="Previous highlight" disabled={!sections.length} onclick={() => jump(-1)}>
-              <svg viewBox="0 0 24 24"><path d="M5 5v14m14 0L9 12l10-7z" /></svg>
+            {#snippet skipIcon(previous: boolean)}
+              <svg aria-hidden="true" viewBox="0 0 24 24">
+                <g transform={previous ? "translate(24 0) scale(-1 1)" : undefined}>
+                  <path d="M4 5.6a1.2 1.2 0 0 1 1.85-1L16 11a1.2 1.2 0 0 1 0 2L5.85 19.4a1.2 1.2 0 0 1-1.85-1z" />
+                  <rect x="18" y="4.5" width="2.5" height="15" rx="1.25" />
+                </g>
+              </svg>
+            {/snippet}
+            <button aria-label="Previous highlight" title="Previous highlight (Q)" disabled={!sections.length} onclick={() => jump(-1)}>
+              {@render skipIcon(true)}
             </button>
-            <button class="play" aria-label={paused ? "Play" : "Pause"} onclick={() => player?.toggle()}>
-              <svg viewBox="0 0 24 24">
-                <path fill="currentColor" d={paused ? "M7 5v14l12-7z" : "M6 5h4v14H6zM14 5h4v14h-4z"} />
+            <button class="play" aria-label={paused ? "Play" : "Pause"} title={paused ? "Play (Space)" : "Pause (Space)"}
+              onclick={() => player?.toggle()}>
+              <svg aria-hidden="true" viewBox="0 0 24 24">
+                {#if paused}
+                  <path d="M5 4.7a1.6 1.6 0 0 1 2.4-1.39l12.6 7.3a1.6 1.6 0 0 1 0 2.78l-12.6 7.3A1.6 1.6 0 0 1 5 19.3z" />
+                {:else}
+                  <rect x="5" y="3.5" width="5" height="17" rx="1.5" />
+                  <rect x="14" y="3.5" width="5" height="17" rx="1.5" />
+                {/if}
               </svg>
             </button>
-            <button aria-label="Next highlight" disabled={!sections.length} onclick={() => jump(1)}>
-              <svg viewBox="0 0 24 24"><path d="M19 5v14M5 19l10-7L5 5z" /></svg>
+            <button aria-label="Next highlight" title="Next highlight (E)" disabled={!sections.length} onclick={() => jump(1)}>
+              {@render skipIcon(false)}
             </button>
             <button class="loop" aria-label="Loop highlight" title="Loop highlight (L)" aria-pressed={looping}
               disabled={!active} onclick={toggleLoop}>
@@ -1011,22 +1025,61 @@
   }
   .playback {
     position: relative;
+    gap: var(--s4);
+  }
+  .playback button {
+    justify-content: center;
+    width: 40px; /* geometry */
+    height: 36px; /* geometry */
+    padding: 0;
+    color: var(--muted-hi);
+    transition: background-color 140ms ease-out, color 140ms ease-out;
+  }
+  .playback button:disabled {
+    cursor: default;
+    background: none;
+  }
+  .playback button:where(:enabled:hover),
+  .playback .play {
+    color: var(--text);
+  }
+  .playback button:not(.loop) svg {
+    fill: currentColor;
+    stroke: none;
+  }
+  .playback .play svg {
+    width: 28px; /* geometry */
+    height: 28px; /* geometry */
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .playback svg {
+      transition: transform 120ms ease-out;
+    }
+    .playback button:enabled:active svg {
+      transform: scale(0.9);
+    }
   }
   .loop {
     position: absolute;
-    left: calc(100% + var(--s2));
+    left: calc(100% + var(--s4));
   }
-  .controls button[aria-pressed="true"] {
+  .loop svg {
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .playback .loop[aria-pressed="true"] {
     color: var(--accent);
     background: var(--accent-soft);
   }
-  .controls .play {
+  .loop[aria-pressed="true"]::after {
+    content: "";
+    position: absolute;
+    bottom: 2px;
+    width: var(--s1);
+    height: var(--s1);
     border-radius: 50%;
-    background: var(--text);
-    color: var(--bg);
-  }
-  .controls .play:hover {
-    background: var(--accent);
+    background: currentColor;
   }
   kbd {
     font-family: var(--font);
