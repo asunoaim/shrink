@@ -63,7 +63,7 @@ npm run tauri build    # installer in src-tauri/target/release/bundle/nsis/
 
 Tests: `npm test` (screen logic) and `cargo test --manifest-path src-tauri/Cargo.toml` (engine; needs ffmpeg on the PATH or installed via WinGet).
 
-Releases are published with `pwsh -File scripts/release.ps1` (needs the updater signing key).
+Publish from **Actions → Release → Run workflow** on `main`. The workflow checks the repository and the packaged app before uploading.
 
 ## License
 
