@@ -1,21 +1,10 @@
-# Builds, signs and publishes a shrink release on GitHub.
-#
-#   pwsh -ExecutionPolicy Bypass -File scripts/release.ps1
-#
-# Before running:
-#   - bump "version" in package.json, src-tauri/Cargo.toml and src-tauri/tauri.conf.json
-#   - write the release notes to docs/releases/<version>.md
-#   - commit and push; the release is tagged at the pushed commit
-#   - the updater signing key at $KeyPath, its password at $PasswordPath
-#     (or both already in TAURI_SIGNING_PRIVATE_KEY / _PASSWORD, as on GitHub)
-#
-# Usually run from GitHub instead: Actions > Release > Run workflow.
-param(
-    [string]$KeyPath = "$env:USERPROFILE\.tauri\shrink-updater.key",
-    [string]$PasswordPath = "$env:USERPROFILE\.tauri\shrink-updater.password",
-    [string]$Repo = 'asunoaim/shrink'
-)
+# Run through the Release workflow on the hosted Windows runner.
 $ErrorActionPreference = 'Stop'
+if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
+    $env:GITHUB_REF -ne 'refs/heads/main' -or $env:GITHUB_REPOSITORY -ne 'asunoaim/shrink') {
+    throw 'Publish from Actions > Release on main.'
+}
+$Repo = $env:GITHUB_REPOSITORY
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
@@ -26,11 +15,9 @@ if (-not (Test-Path $notesFile)) { throw "Write the release notes first: $notesF
 if (git status --porcelain) { throw 'Commit your changes first.' }
 if (-not (Test-Path src-tauri/ffmpeg/ffmpeg.exe)) { throw 'Run scripts/fetch-ffmpeg.ps1 first.' }
 
-# build + sign
-if (-not $env:TAURI_SIGNING_PRIVATE_KEY) {
-    $env:TAURI_SIGNING_PRIVATE_KEY = Get-Content $KeyPath -Raw
-    $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = (Get-Content $PasswordPath -Raw).Trim()
-}
+python scripts/check_public.py
+if ($LASTEXITCODE -ne 0) { throw 'Publication checks failed.' }
+if (-not $env:TAURI_SIGNING_PRIVATE_KEY) { throw 'Missing signing key.' }
 npx tauri build
 if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
 
@@ -38,6 +25,13 @@ $bundle = 'src-tauri/target/release/bundle/nsis'
 $setupName = "shrink_${version}_x64-setup.exe"
 $setup = Join-Path $bundle $setupName
 $sig = "$setup.sig"
+
+# Inspect the actual payload before publishing anything.
+$inspection = Join-Path $env:RUNNER_TEMP (New-Guid).ToString()
+7z x $setup "-o$inspection" shrink.exe -y
+if ($LASTEXITCODE -ne 0) { throw 'Cannot inspect installer.' }
+python scripts/check_public.py --binary (Join-Path $inspection 'shrink.exe') $setup
+if ($LASTEXITCODE -ne 0) { throw 'Installer failed publication checks.' }
 
 # the file installed copies read to find updates
 $notes = Get-Content $notesFile -Raw
@@ -64,7 +58,7 @@ if (-not (Test-Path $ffSource)) {
 $ffReadme = Join-Path $env:TEMP 'ffmpeg-build-components.txt'
 Copy-Item src-tauri/ffmpeg/README-ffmpeg.txt $ffReadme -Force
 
-gh release create $tag --repo $Repo --title "shrink $version" --notes-file $notesFile `
+gh release create $tag --target $env:GITHUB_SHA --repo $Repo --title "shrink $version" --notes-file $notesFile `
     $setup $sig $latestJson $ffSource $ffReadme
 if ($LASTEXITCODE -ne 0) { throw 'Publishing failed.' }
 Write-Host "Published $tag"

@@ -23,3 +23,7 @@ DESIGN-IS-*/
 /.impeccable/config.local.json
 /.impeccable/hook.cache.json
 /.impeccable/hook.pending.json
+
+# Local drafts and Python checks
+/docs/superpowers/
+__pycache__/
