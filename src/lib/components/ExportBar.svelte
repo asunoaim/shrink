@@ -82,6 +82,12 @@
   let showDetails = $state(false);
 
   const trackName = (t: AudioTrack) => t.title ?? `Audio ${t.index + 1}`;
+  const leftOut = $derived(
+    tracks
+      .filter((t) => !selectedTracks.includes(t.index))
+      .map(trackName)
+      .join(", "),
+  );
   const done = $derived(outcomes.filter((o) => o.kind === "done") as Extract<ClipOutcome, { kind: "done" }>[]);
   const failed = $derived(
     outcomes.flatMap((o, i) => (o.kind === "failed" && !removed.includes(i + 1) ? [{ ...o, number: i + 1 }] : [])),
@@ -240,11 +246,22 @@
           <i></i>Audio
         </button>
       {:else if tracks.length >= 2}
-        <button class="btn ghost dropdown" popovertarget="tracks">
-          Audio · {selectedTracks.length}
+        <button class="btn ghost dropdown" popovertarget="tracks" title={leftOut ? `Left out: ${leftOut}` : ""}>
+          {selectedTracks.length ? `Audio · ${selectedTracks.length} of ${tracks.length}` : "No audio"}
           {@render chevron()}
         </button>
         <div class="options" id="tracks" popover="auto">
+          <p class="note">
+            {!selectedTracks.length
+              ? "The clip will be silent."
+              : mode === "shrink" && selectedTracks.length > 1
+                ? `The clip mixes these into one track.${leftOut ? ` Left out: ${leftOut}` : ""}`
+                : mode === "original" && selectedTracks.length > 1
+                  ? "The clip keeps these as separate tracks. Many chats play only the first."
+                  : leftOut
+                    ? `Left out: ${leftOut}`
+                    : "The clip keeps this track."}
+          </p>
           <div class="chips" aria-label="Audio tracks">
             {#each tracks as t}
               <button
@@ -638,6 +655,11 @@
     display: flex;
     align-items: center;
     gap: var(--s3);
+  }
+  #tracks .note {
+    margin: 0 0 var(--s3);
+    color: var(--muted);
+    font-size: var(--t-sm);
   }
   .size.note {
     color: var(--muted);

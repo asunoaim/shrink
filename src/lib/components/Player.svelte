@@ -130,6 +130,7 @@
   <video
     bind:this={video}
     {src}
+    muted={!!comparison}
     preload="auto"
     onloadstart={() => {
       paused = true;
@@ -148,10 +149,11 @@
     onclick={toggle}
   ></video>
   {#if comparison}
+    <!-- the sound comes from the result, so a muted track stays muted here too -->
+    <!-- svelte-ignore a11y_media_has_caption -->
     <video
       bind:this={output}
       src={comparison.src}
-      muted
       playsinline
       onloadeddata={sync}
       onerror={oncompareerror}

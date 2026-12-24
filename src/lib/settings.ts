@@ -36,6 +36,7 @@ export function initialTracks(audio: AudioDefault, lastAudio: number[], trackCou
   if (trackCount === 0) return [];
   if (audio === "all") return Array.from({ length: trackCount }, (_, i) => i);
   if (audio === "last") {
+    if (lastAudio.length === 0) return []; // muted last time
     const kept = lastAudio.filter((t) => t < trackCount);
     return kept.length > 0 ? kept : [0];
   }

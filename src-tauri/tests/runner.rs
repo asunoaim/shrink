@@ -444,6 +444,29 @@ fn finished_mp4_and_mkv_report_their_video_length() {
 }
 
 #[test]
+fn a_mix_of_loud_tracks_does_not_clip() {
+    let t = common::tools();
+    let dir = common::out_dir();
+    let src = dir.path().join("loud.mkv");
+    let ok = t.cmd(Tool::Ffmpeg)
+        .args(["-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30:duration=3",
+            "-f", "lavfi", "-i", "sine=frequency=440:duration=3,volume=16dB",
+            "-f", "lavfi", "-i", "sine=frequency=570:duration=3,volume=16dB",
+            "-map", "0:v", "-map", "1:a", "-map", "2:a", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "pcm_s16le"])
+        .arg(&src).status().unwrap();
+    assert!(ok.success());
+    let mode = Mode::Shrink { target_bytes: 400 * KIB, format: None };
+    let out = run_ok(&jobs_for(&src, dir.path(), &[(0.0, 3.0)], mode, &[0, 1], Encoder::X264)[0]);
+    let log = t.cmd(Tool::Ffmpeg)
+        .args(["-hide_banner", "-i"]).arg(&out)
+        .args(["-af", "volumedetect", "-vn", "-f", "null", "-"]).output().unwrap();
+    let log = String::from_utf8_lossy(&log.stderr).into_owned();
+    let peak: f64 = log.split("max_volume: ").nth(1).and_then(|s| s.split(' ').next()).unwrap().parse().unwrap();
+    // without the limiter this mix is flattened at 0 dB
+    assert!((-6.0..-0.3).contains(&peak), "peak {peak} dB");
+}
+
+#[test]
 fn lost_picture_fails_but_a_recording_that_ends_on_a_still_picture_is_fine() {
     let t = common::tools();
     let dir = common::out_dir();
