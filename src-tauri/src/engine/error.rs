@@ -10,13 +10,30 @@ pub enum EngineError {
     InvalidRequest(String),
     #[error("ffmpeg failed (exit code {code:?}): {log}")]
     Ffmpeg { code: Option<i32>, log: String },
+    /// ffmpeg reported success, but the file has no usable video.
+    #[error("unusable output: {0}")]
+    Damaged(String),
     #[error("cancelled")]
     Cancelled,
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
 
+const DISK_FULL: &str = "The disk is full. Free some space and try again.";
+
 impl EngineError {
+    /// Another encoder can't help when there is nowhere to write.
+    pub fn is_disk_full(&self) -> bool {
+        match self {
+            EngineError::Io(e) => e.kind() == std::io::ErrorKind::StorageFull,
+            EngineError::Ffmpeg { log, .. } => {
+                let log = log.to_lowercase();
+                log.contains("no space left on device") || log.contains("not enough space on the disk")
+            }
+            _ => false,
+        }
+    }
+
     /// One plain sentence for the screen. `to_string()` keeps the technical detail.
     pub fn user_message(&self) -> String {
         use std::io::ErrorKind;
@@ -27,12 +44,16 @@ impl EngineError {
             }
             EngineError::Probe(_) => "This file doesn't look like a video shrink can read.".into(),
             EngineError::InvalidRequest(m) => sentence(m),
+            EngineError::Ffmpeg { .. } if self.is_disk_full() => DISK_FULL.into(),
             EngineError::Ffmpeg { .. } => "The encoder stopped with an error on this clip.".into(),
+            EngineError::Damaged(_) => {
+                "There is no usable video in this part of the recording. It may be damaged or cut short.".into()
+            }
             EngineError::Cancelled => "Cancelled.".into(),
             EngineError::Io(e) => match e.kind() {
                 ErrorKind::PermissionDenied => "Windows didn't allow shrink to write there. Try another folder.".into(),
                 ErrorKind::NotFound => "A file or folder shrink needed is missing.".into(),
-                ErrorKind::StorageFull => "The disk is full.".into(),
+                ErrorKind::StorageFull => DISK_FULL.into(),
                 _ => "Couldn't read or write a file.".into(),
             },
         }
@@ -74,6 +95,7 @@ mod tests {
             EngineError::Probe("file not found: C:/a.mp4".into()),
             EngineError::InvalidRequest("mark at least one section".into()),
             EngineError::Ffmpeg { code: Some(1), log: "Conversion failed!".into() },
+            EngineError::Damaged("no video stream".into()),
             EngineError::Cancelled,
             EngineError::Io(Error::new(ErrorKind::PermissionDenied, "denied")),
             EngineError::Io(Error::new(ErrorKind::NotFound, "gone")),
@@ -93,6 +115,17 @@ mod tests {
     fn missing_file_is_not_called_unreadable() {
         let m = EngineError::Probe("file not found: C:/a.mp4".into()).user_message();
         assert!(m.contains("moved or deleted"), "{m}");
+    }
+
+    #[test]
+    fn a_full_disk_is_named_whoever_noticed_it() {
+        let ffmpeg = EngineError::Ffmpeg { code: Some(-28), log: "Error writing trailer: No space left on device".into() };
+        let io = EngineError::Io(Error::new(ErrorKind::StorageFull, "full"));
+        for e in [ffmpeg, io] {
+            assert!(e.is_disk_full());
+            assert!(e.user_message().starts_with("The disk is full."), "{}", e.user_message());
+        }
+        assert!(!EngineError::Ffmpeg { code: Some(1), log: "Conversion failed!".into() }.is_disk_full());
     }
 
     #[test]

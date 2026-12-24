@@ -29,6 +29,7 @@
     progress,
     outcomes,
     copiedToClipboard,
+    removed,
     onexport,
     oncancel,
     onreveal,
@@ -57,6 +58,8 @@
     progress: Progress | null;
     outcomes: ClipOutcome[];
     copiedToClipboard: boolean;
+    /** Clip numbers deleted from the timeline since the export. */
+    removed: number[];
     onexport: () => void;
     oncancel: () => void;
     onreveal: () => void;
@@ -80,7 +83,19 @@
 
   const trackName = (t: AudioTrack) => t.title ?? `Audio ${t.index + 1}`;
   const done = $derived(outcomes.filter((o) => o.kind === "done") as Extract<ClipOutcome, { kind: "done" }>[]);
-  const failed = $derived(outcomes.filter((o) => o.kind === "failed") as Extract<ClipOutcome, { kind: "failed" }>[]);
+  const failed = $derived(
+    outcomes.flatMap((o, i) => (o.kind === "failed" && !removed.includes(i + 1) ? [{ ...o, number: i + 1 }] : [])),
+  );
+  const cancelled = $derived(outcomes.filter((o, i) => o.kind === "cancelled" && !removed.includes(i + 1)).length);
+  const summary = $derived(
+    [
+      done.length && `${done.length} saved`,
+      failed.length && `${failed.length} failed`,
+      cancelled && `${cancelled} cancelled`,
+    ]
+      .filter(Boolean)
+      .join(", "),
+  );
   const chosenClean = $derived(
     !!chosenFormat &&
       !!advice?.suggestions.find(
@@ -378,29 +393,32 @@
     </div>
   {:else if phase === "done"}
     <div class="row">
-      {#if done.length > 0}
+      {#if done.length > 0 && failed.length + cancelled === 0}
         <span class="check">✓</span>
       {:else}
         <span class="dot">!</span>
       {/if}
       <span class="grow result">
         {#if done.length > 0}
-          <b>{done.length === 1 ? "1 clip saved" : `${done.length} clips saved`}</b>
+          <b>
+            {failed.length + cancelled > 0 ? summary : done.length === 1 ? "1 clip saved" : `${done.length} clips saved`}
+          </b>
+          {#if failed.length > 0}<span class="err">· {failed[0].error}</span>{/if}
           <span class="muted">
             · {done.map((d) => fmtMb(d.sizeBytes)).join(" · ")}{copiedToClipboard ? " · copied to clipboard" : ""}
           </span>
         {:else}
           <b>Nothing was saved</b>
-        {/if}
-        {#if failed.length > 0}
-          <span class="err">· {failed.length} failed · {failed[0].error}</span>
+          {#if failed.length > 0}<span class="err">· {failed[0].error}</span>{/if}
         {/if}
       </span>
       {#if failed.length > 0}
         <button class="btn ghost small" aria-expanded={showDetails} onclick={() => (showDetails = !showDetails)}>
           Details
         </button>
-        <button class="btn ghost" onclick={onretry}>Try again</button>
+      {/if}
+      {#if failed.length + cancelled > 0}
+        <button class="btn ghost" onclick={onretry}>{failed.length > 0 ? "Try again" : "Export the rest"}</button>
       {/if}
       {#if done.length > 0}
         <button class="btn ghost" onclick={onreveal}>Show in folder</button>
@@ -409,14 +427,12 @@
     </div>
     {#if showDetails && failed.length > 0}
       <ul class="details">
-        {#each outcomes as o, i}
-          {#if o.kind === "failed"}
-            <li>
-              <b>Clip {i + 1}:</b>
-              {o.error}{#if o.detail}
-                <code>{o.detail}</code>{/if}
-            </li>
-          {/if}
+        {#each failed as o (o.number)}
+          <li>
+            <b>Clip {o.number}:</b>
+            {o.error}{#if o.detail}
+              <code>{o.detail}</code>{/if}
+          </li>
         {/each}
       </ul>
     {/if}
