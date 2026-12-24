@@ -37,6 +37,7 @@
   import { fmtExact, fmtFormat, fmtTime, fmtMb, mbToBytes } from "$lib/format";
   import { doneOutputs, mergeRetry, retrySections } from "$lib/exporting";
   import { keyAction } from "$lib/keys";
+  import { live, say } from "$lib/announce.svelte";
   import { DEFAULT_SETTINGS, initialTracks, migrateTargetMb, resolveOutDir } from "$lib/settings";
   import { record, restore, type History } from "$lib/history";
   import { actualStart } from "$lib/slider";
@@ -285,6 +286,7 @@
         if (revision === version && (combine ? combinedKey : activeCutKey) === key) {
           copiedKey = key;
           rememberAudio();
+          say(combine ? `Copied ${cuts.length} clips as one video.` : `Copied clip ${cut.number}.`);
         }
       } else {
         player?.pause();
@@ -305,20 +307,63 @@
     }
   }
 
+  /** Keyboard focus follows when it is already on a highlight. */
+  async function pick(cut: Section) {
+    const following = !!document.activeElement?.closest("[data-highlight]");
+    selected = cut.id;
+    player?.seek(cut.start);
+    say(`Highlight ${orderedCuts.find((c) => c.id === cut.id)?.number} selected.`);
+    if (!following) return;
+    await tick();
+    document.querySelector<HTMLElement>(`[data-highlight="${cut.id}"]`)?.focus({ preventScroll: true });
+  }
+
   function jump(dir: 1 | -1) {
     const next = neighbour(sections, selected, dir);
-    if (next) {
-      selected = next.id;
-      player?.seek(next.start);
-    }
+    if (next) pick(next);
+  }
+
+  async function remove(id: number | undefined) {
+    if (id === undefined) return;
+    const focused = !!document.activeElement?.closest("[data-highlight]");
+    const before = snapshot();
+    const number = orderedCuts.find((c) => c.id === id)?.number;
+    const after = neighbour(sections, id, 1);
+    sections = removeSection(sections, id);
+    if (selected === id) selected = null;
+    looping = false;
+    history = record(history, before, snapshot());
+    say(`Highlight ${number} removed.`);
+    if (!focused) return;
+    await tick();
+    const next = document.querySelector<HTMLElement>(`[data-highlight="${after?.id}"]`);
+    (next ?? document.querySelector<HTMLElement>('[aria-label="Playhead"]'))?.focus({ preventScroll: true });
+  }
+
+  /** A short message that goes away by itself. */
+  let hint = $state("");
+  let hintTimer: ReturnType<typeof setTimeout> | undefined;
+  function tooShort() {
+    hint = "Too short. A highlight needs at least 0.1 s.";
+    say(hint);
+    clearTimeout(hintTimer);
+    hintTimer = setTimeout(() => (hint = ""), 5000);
   }
   function mark(edge: "in" | "out") {
     if (!info || phase !== "idle") return;
     if (gesture) return;
     const before = snapshot();
     const apply = edge === "in" ? markIn : markOut;
-    ({ sections, pendingIn, selected } = apply(before, currentTime, info.duration));
+    const next = apply(before, currentTime, info.duration);
+    if (next === before) return tooShort();
+    ({ sections, pendingIn, selected } = next);
     history = record(history, before, snapshot());
+    hint = "";
+    const at = fmtTime(currentTime);
+    const added = sections.length > before.sections.length ? sections[sections.length - 1] : null;
+    if (added) say(`Highlight added, ${fmtTime(added.start)} to ${fmtTime(added.end)}.`);
+    else if (selected === null) say(`Start marked at ${at}. Press O to set the end.`);
+    else say(`Highlight ${edge === "in" ? "starts" : "ends"} at ${at}.`);
   }
 
   // size advice follows the longest section, the target and the audio choice (rAF-coalesced during drags)
@@ -575,6 +620,12 @@
     const target = e.target as HTMLElement;
     if (!info || screen !== "editor") return;
     if (e.altKey || e.metaKey || gesture) return;
+    const onHighlight = target.closest<HTMLElement>("[data-highlight]");
+    if (onHighlight && e.key === " " && !focusByPointer) {
+      e.preventDefault();
+      onHighlight.click();
+      return;
+    }
     const action = keyAction(e.key, {
       typing:
         target.tagName === "SELECT" ||
@@ -615,13 +666,8 @@
         mark("out");
         break;
       case "remove":
-        if (selected !== null) {
-          const before = snapshot();
-          sections = removeSection(sections, selected);
-          selected = null;
-          looping = false;
-          history = record(history, before, snapshot());
-        }
+        // the one with keyboard focus, or else the one that looks selected
+        remove(!focusByPointer && onHighlight ? Number(onHighlight.dataset.highlight) : active?.id);
         break;
       case "clear":
         looping = false;
@@ -680,6 +726,7 @@
           copiedToClipboard = d.copiedToClipboard;
         }
         phase = outcomes.every((o) => o.kind === "cancelled") ? "idle" : "done";
+        if (phase === "idle") say("Export cancelled.");
       }),
       onProxyProgress((e) => {
         if (view?.info.path === e.path && proxyProgress !== null) {
@@ -739,20 +786,31 @@
   onkeydown={onKey}
 />
 
-<dialog bind:this={shortcuts}>
-  <h2>Keyboard shortcuts</h2>
-  <p>I / O &nbsp; Mark the start or end</p>
-  <p>Q / E &nbsp; Previous or next highlight</p>
-  <p>Space &nbsp; Play or pause</p>
-  <p>L &nbsp; Loop the selected highlight</p>
-  <p>Ctrl+Z &nbsp; Undo a highlight edit</p>
-  <p>Ctrl+Y or Ctrl+Shift+Z &nbsp; Redo a highlight edit</p>
-  <p>Left / Right &nbsp; Step one frame, or hold Shift for one second</p>
-  <p>Mouse wheel &nbsp; Skip one second, or hold Shift for five</p>
-  <p><kbd>Ctrl</kbd> + mouse wheel, or <kbd>+</kbd> / <kbd>-</kbd> &nbsp; Zoom the timeline</p>
-  <p><kbd>0</kbd> &nbsp; Show the whole recording</p>
-  <p>Delete &nbsp; Remove the selected highlight</p>
-  <p>Escape &nbsp; Clear the selection</p>
+<dialog bind:this={shortcuts} aria-labelledby="shortcuts-h">
+  <h2 id="shortcuts-h">Keyboard shortcuts</h2>
+  <dl>
+    {#each [
+      [["I"], ["O"], "Mark the start, mark the end"],
+      [["Q"], ["E"], "Previous, next highlight"],
+      [["Space"], "Play or pause"],
+      [["L"], "Loop the selected highlight"],
+      [["←"], ["→"], "One frame. With Shift, one second"],
+      [["Mouse wheel"], "One second. With Shift, five seconds"],
+      [["Ctrl", "Mouse wheel"], "Zoom the timeline"],
+      [["+"], ["-"], ["0"], "Zoom in, zoom out, show the whole recording"],
+      [["Tab"], ["Enter"], "Reach a highlight, select it"],
+      [["Delete"], "Remove the selected highlight"],
+      [["Ctrl", "Z"], ["Ctrl", "Y"], "Undo, redo a highlight edit"],
+      [["Esc"], "Clear the selection"],
+    ] as row}
+      <dt>
+        {#each row.slice(0, -1) as keys}
+          <span>{#each keys as key, i}{i ? " + " : ""}<kbd>{key}</kbd>{/each}</span>
+        {/each}
+      </dt>
+      <dd>{row.at(-1)}</dd>
+    {/each}
+  </dl>
   <form method="dialog"><button class="btn">Close</button></form>
 </dialog>
 <div class="app">
@@ -904,6 +962,8 @@
           locked={phase === "exporting"}
           oneditstart={() => (gesture = snapshot())}
           oneditend={finishGesture}
+          onpick={pick}
+          ontooshort={tooShort}
           bind:sections
           bind:selected
         />{/key}
@@ -966,7 +1026,7 @@
   {#if proxyProgress !== null}
     <div class="overlay">Preparing preview… {Math.round(proxyProgress * 100)}%</div>
   {/if}
-  {#if previous && !error && phase === "idle" && screen === "editor"}
+  {#if previous && !error && !hint && phase === "idle" && screen === "editor"}
     {@const back = previous}
     <div class="toast quiet" role="status">
       {back.count === 1 ? "1 highlight" : `${back.count} highlights`} in {fileName(back.path)} kept until you close shrink.
@@ -974,6 +1034,10 @@
       <button aria-label="Dismiss" onclick={() => (previous = null)}>✕</button>
     </div>
   {/if}
+  {#if view && hint && !error}
+    <div class="toast">{hint} <button aria-label="Dismiss" onclick={() => (hint = "")}>✕</button></div>
+  {/if}
+  <div class="spoken" role="status">{live.text}</div>
   {#if view && error}
     <div class="toast" role="alert">{error} <button aria-label="Dismiss" onclick={() => (error = "")}>✕</button></div>
   {/if}
@@ -1051,6 +1115,7 @@
     flex-direction: column;
     gap: var(--s3);
     padding: 0 var(--s4);
+    overflow-x: clip; /* zoomed highlights reach far past the edge */
   }
   dialog {
     background: var(--panel);
@@ -1058,6 +1123,23 @@
     border: 1px solid var(--line);
     border-radius: var(--r-md);
     padding: var(--s5);
+  }
+  dialog h2 {
+    margin: 0 0 var(--s4);
+  }
+  dialog dl {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: var(--s3) var(--s4);
+    margin: 0 0 var(--s4);
+  }
+  dialog dt {
+    display: flex;
+    gap: var(--s2);
+  }
+  dialog dd {
+    margin: 0;
+    color: var(--muted-hi);
   }
   dialog::backdrop {
     background: var(--scrim);
@@ -1240,6 +1322,15 @@
     background: transparent;
     color: var(--muted);
     margin-left: var(--s2);
+  }
+  /* read by screen readers, never shown */
+  .spoken {
+    position: absolute;
+    width: 1px; /* geometry */
+    height: 1px; /* geometry */
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
   .toast.quiet {
     border-color: var(--line);
