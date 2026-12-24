@@ -29,7 +29,9 @@ Windows may show "Windows protected your PC" because the installer isn't signed 
    With two or more clips, click the arrow beside **Copy** and choose **Combine and copy** to paste one video in timeline order. Original quality can include extra footage before each cut. Shrink to size applies the limit to the whole combined video. Export still applies it to each separate file.
 6. Click **Export** to save all highlights. Settings control the folder and whether Export also copies the files.
 
-Copy and Compare use temporary files. shrink removes files older than seven days the next time it starts. Use Export to keep a permanent copy.
+Copy and Compare use temporary files. shrink removes files older than seven days the next time it starts. **Settings** shows how much space they use and can clear them. Use Export to keep a permanent copy.
+
+Shared clips leave out the title, comments, location, dates and track names stored in the recording. shrink works on your PC and never uploads a clip. It contacts GitHub to look for updates.
 
 
 | Key | Action |
@@ -37,7 +39,7 @@ Copy and Compare use temporary files. shrink removes files older than seven days
 | Space | Play or pause. Playback continues past the highlight unless Loop is on. |
 | L | Start looping the active highlight from its start. Press L again to keep playing past the end. |
 | Ctrl+Z | Undo a highlight edit. Each drag counts as one edit. |
-| Ctrl+Y or Ctrl+Shift+Z | Redo a highlight edit. Opening another recording clears the history. |
+| Ctrl+Y or Ctrl+Shift+Z | Redo a highlight edit. Reopening a recording brings its highlights and history back until you close shrink. |
 | E / Q | Jump to the next / previous highlight's start |
 | Click a highlight | Select it; the playhead goes where you clicked |
 | Mouse wheel on the timeline | Skip 1 s (Shift: 5 s) |

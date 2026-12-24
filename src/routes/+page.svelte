@@ -933,7 +933,7 @@
       </div>
     {/if}
   </div>
-  {#if screen === "settings"}<SettingsPage {settings} onchange={updateSettings} />{/if}
+  {#if screen === "settings"}<SettingsPage {settings} onchange={updateSettings} oncleared={resetPreparedState} />{/if}
 
   {#if view && (dragOver || loading)}
     <div class="overlay">{loading ? `Opening ${loadingName}…` : "Drop to open"}</div>
