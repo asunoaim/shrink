@@ -44,6 +44,9 @@ pub fn thumbnail_strip(tools: &Tools, info: &ClipInfo, out_img: &Path, count: u3
     thumbnail_strip_single(tools, info, out_img, count, height)
 }
 
+/// Only keyframes are decoded. After the last one its picture is repeated, or the rest of the strip is black.
+const HOLD_LAST: &str = "tpad=stop=-1:stop_mode=clone";
+
 fn thumbnail_strip_parallel(
     tools: &Tools,
     info: &ClipInfo,
@@ -78,7 +81,7 @@ fn thumbnail_strip_parallel(
                 let part = part_paths[i as usize].clone();
                 s.spawn(move || {
                     let filter = format!(
-                        "fps={per}/{chunk_dur:.6},scale=-2:{height}:flags=fast_bilinear,tile={per}x1"
+                        "fps={per}/{chunk_dur:.6}:start_time=0,{HOLD_LAST},scale=-2:{height}:flags=fast_bilinear,tile={per}x1"
                     );
                     let out = tools
                         .cmd(Tool::Ffmpeg)
@@ -152,7 +155,7 @@ fn bmp_dims(path: &Path) -> Option<(i32, i32)> {
 
 fn thumbnail_strip_single(tools: &Tools, info: &ClipInfo, out_img: &Path, count: u32, height: u32) -> Result<()> {
     let filter = format!(
-        "fps={count}/{:.6},scale=-2:{height}:flags=fast_bilinear,tile={count}x1",
+        "fps={count}/{:.6}:start_time=0,{HOLD_LAST},scale=-2:{height}:flags=fast_bilinear,tile={count}x1",
         info.duration
     );
     let tmp_out = temp_sibling(out_img);
@@ -239,12 +242,28 @@ pub fn waveform(tools: &Tools, info: &ClipInfo) -> Result<Vec<u16>> {
     if info.audio_tracks.is_empty() || info.duration > 1800.0 {
         return Ok(Vec::new());
     }
+    peaks_between(tools, info, 0.0, info.duration.min(1800.0), 320)
+}
+
+/// Longest stretch `waveform_part` reads, so zooming into a huge recording stays quick.
+pub const MAX_PART: f64 = 240.0;
+
+/// Finer peaks for the part of the timeline on screen. Works for recordings of any length.
+pub fn waveform_part(tools: &Tools, info: &ClipInfo, start: f64, span: f64) -> Result<Vec<u16>> {
+    if info.audio_tracks.is_empty() || !start.is_finite() || !(0.1..=MAX_PART).contains(&span) {
+        return Ok(Vec::new());
+    }
+    peaks_between(tools, info, start.clamp(0.0, info.duration), span, 1200)
+}
+
+fn peaks_between(tools: &Tools, info: &ClipInfo, start: f64, span: f64, bins: usize) -> Result<Vec<u16>> {
     let audio = tools
         .cmd(Tool::Ffmpeg)
-        .args(["-hide_banner", "-nostdin", "-v", "error", "-vn", "-sn", "-dn", "-i"])
+        .args(["-hide_banner", "-nostdin", "-v", "error", "-vn", "-sn", "-dn"])
+        .args(["-ss", &format!("{start:.6}"), "-t", &format!("{span:.6}"), "-i"])
         .arg(&info.path)
         .args([
-            "-map", "0:a:0", "-t", "1800", "-ac", "1",
+            "-map", "0:a:0", "-ac", "1",
             "-af", "aresample=2000:filter_size=1:linear_interp=1",
             "-f", "s16le", "pipe:1",
         ])
@@ -252,10 +271,11 @@ pub fn waveform(tools: &Tools, info: &ClipInfo) -> Result<Vec<u16>> {
     if !audio.status.success() || audio.stdout.len() < 2 {
         return Ok(Vec::new());
     }
-    let total_samples = audio.stdout.len() / 2;
-    let mut peaks = vec![0u16; 320];
+    // Bins follow the clock, not the sample count: sound can end before the video does.
+    let expected = ((span * 2000.0) as usize).max(1);
+    let mut peaks = vec![0u16; bins];
     for (i, sample) in audio.stdout.chunks_exact(2).enumerate() {
-        let bin = i * peaks.len() / total_samples;
+        let bin = (i * bins / expected).min(bins - 1);
         peaks[bin] = peaks[bin].max(i16::from_le_bytes([sample[0], sample[1]]).unsigned_abs());
     }
     Ok(peaks)

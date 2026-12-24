@@ -43,6 +43,8 @@ Shared clips leave out the title, comments, location, dates and track names stor
 | E / Q | Jump to the next / previous highlight's start |
 | Click a highlight | Select it; the playhead goes where you clicked |
 | Mouse wheel on the timeline | Skip 1 s (Shift: 5 s) |
+| Ctrl + mouse wheel, or + / - | Zoom the timeline, down to 2 s. Scroll sideways or drag the bar above it to move along. |
+| 0 | Show the whole recording |
 | ← / → | One frame back / forward |
 | Shift + ← / → | One second |
 | I / O | Start / end of a highlight |

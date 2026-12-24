@@ -18,6 +18,12 @@ export function fmtTime(sec: number): string {
   return `${m}:${s.toFixed(1).padStart(4, "0")}`;
 }
 
+/** m:ss.mmm, fine enough to see a single frame step. */
+export function fmtExact(sec: number): string {
+  const ms = Math.round(Math.max(0, sec) * 1000);
+  return `${Math.floor(ms / 60000)}:${((ms % 60000) / 1000).toFixed(3).padStart(6, "0")}`;
+}
+
 /** "1080p · 120 fps", the one way a format is written anywhere. A vertical 1080 × 1920 is 1080p too. */
 export const fmtFormat = (f: { width: number; height: number; fps: number }) =>
   `${Math.min(f.width, f.height)}p · ${Math.round(f.fps)} fps`;

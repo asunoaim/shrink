@@ -34,7 +34,7 @@
     type Settings,
     type SizeAdvice,
   } from "$lib/api";
-  import { fmtFormat, fmtTime, fmtMb, mbToBytes } from "$lib/format";
+  import { fmtExact, fmtFormat, fmtTime, fmtMb, mbToBytes } from "$lib/format";
   import { doneOutputs, mergeRetry, retrySections } from "$lib/exporting";
   import { keyAction } from "$lib/keys";
   import { DEFAULT_SETTINGS, initialTracks, migrateTargetMb, resolveOutDir } from "$lib/settings";
@@ -96,6 +96,9 @@
   let keyframesReady = $state(false);
   let peaks = $state<number[]>([]);
   let useWave = $state(true);
+  let timeline: Timeline | undefined = $state();
+  let zoomed = $state(false);
+  let waveReady = $state(false);
   let loadingName = $state("");
 
   // playback + sections
@@ -602,6 +605,9 @@
       case "step":
         step(action.dir * (action.unit === "second" ? 1 : frame));
         break;
+      case "zoom":
+        timeline?.zoom(action.dir);
+        break;
       case "markIn":
         mark("in");
         break;
@@ -743,6 +749,8 @@
   <p>Ctrl+Y or Ctrl+Shift+Z &nbsp; Redo a highlight edit</p>
   <p>Left / Right &nbsp; Step one frame, or hold Shift for one second</p>
   <p>Mouse wheel &nbsp; Skip one second, or hold Shift for five</p>
+  <p><kbd>Ctrl</kbd> + mouse wheel, or <kbd>+</kbd> / <kbd>-</kbd> &nbsp; Zoom the timeline</p>
+  <p><kbd>0</kbd> &nbsp; Show the whole recording</p>
   <p>Delete &nbsp; Remove the selected highlight</p>
   <p>Escape &nbsp; Clear the selection</p>
   <form method="dialog"><button class="btn">Close</button></form>
@@ -807,7 +815,7 @@
         />
         <div class="transport">
           <div class="controls">
-            <div>{fmtTime(currentTime)} <span class="muted"> / {fmtTime(info.duration)}</span></div>
+            <div class="time">{paused ? fmtExact(currentTime) : fmtTime(currentTime)} <span class="muted"> / {fmtTime(info.duration)}</span></div>
             <button aria-label="Undo" title="Undo (Ctrl+Z)" disabled={!history.undo.length || phase === "exporting" || !!gesture}
               onclick={() => changeHistory("undo")}>
               <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M9 4 3 10l6 6M3 10h11a6 6 0 0 1 6 6v3" /></svg>
@@ -849,9 +857,18 @@
             </button>
           </div>
           <div class="controls">
-            {#if peaks.length && view.thumbs}<button class="muted" onclick={() => (useWave = !useWave)}>
+            {#if (peaks.length || waveReady) && view.thumbs}<button class="muted" onclick={() => (useWave = !useWave)}>
                 {useWave ? "Thumbnails" : "Waveform"}
               </button>{/if}
+            <div class="zoom" role="group" aria-label="Timeline zoom">
+              <button aria-label="Zoom out" title="Zoom out (-)" disabled={!zoomed} onclick={() => timeline?.zoom(-1)}>
+                <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12h14" /></svg>
+              </button>
+              <button class="fit" title="Show the whole recording (0)" disabled={!zoomed} onclick={() => timeline?.zoom(0)}>Fit</button>
+              <button aria-label="Zoom in" title="Zoom in (+)" onclick={() => timeline?.zoom(1)}>
+                <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14" /></svg>
+              </button>
+            </div>
             <button aria-label="Mark start" disabled={phase !== "idle"} onclick={() => mark("in")}>
               <kbd>I</kbd> In
             </button><button aria-label="Mark end" disabled={phase !== "idle"} onclick={() => mark("out")}>
@@ -859,9 +876,14 @@
             </button>
           </div>
         </div>
-        <Timeline
+        {#key info.path}<Timeline
+          bind:this={timeline}
+          bind:zoomed
+          bind:waveReady
+          path={info.path}
           duration={info.duration}
           {currentTime}
+          playing={!paused}
           onseek={(t) => {
             if (active && (t < active.start || t >= active.end)) comparingKey = "";
             player?.seek(t);
@@ -870,7 +892,10 @@
             if (active && (t < active.start || t >= active.end)) comparingKey = "";
             player?.scrub(t);
           }}
-          peaks={useWave ? peaks : []}
+          {peaks}
+          hasSound={info.audioTracks.length > 0}
+          showWave={useWave}
+          thumbCount={view.thumbCount}
           thumbs={view.thumbs ? fileUrl(view.thumbs) : null}
           keyframes={info.keyframes}
           showActualStart={mode === "original" && keyframesReady}
@@ -881,7 +906,7 @@
           oneditend={finishGesture}
           bind:sections
           bind:selected
-        />
+        />{/key}
       </main>
       <ExportBar
         bind:mode
@@ -1071,6 +1096,22 @@
     fill: none;
     stroke: currentColor;
     stroke-width: 1.6;
+  }
+  .time {
+    min-width: 17ch; /* the digits change width between playing and paused */
+  }
+  .zoom {
+    display: flex;
+    align-items: center;
+  }
+  /* the smallest windows only have room for the buttons that can't be done another way */
+  @media (max-width: 900px) { /* geometry */
+    .controls .fit {
+      display: none;
+    }
+    .controls:last-child {
+      gap: 0;
+    }
   }
   .playback {
     position: relative;

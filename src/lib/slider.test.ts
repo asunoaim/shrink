@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { actualStart, posToValue, valueToPos, wheelSeconds } from "./slider";
+import { actualStart, posToValue, valueToPos, wheelNotches, wheelSeconds } from "./slider";
 
 describe("log slider", () => {
   it("maps the ends to min and max", () => {
@@ -36,13 +36,19 @@ describe("actualStart", () => {
 
 describe("wheelSeconds", () => {
   it("skips a second per notch, forward when scrolling down", () => {
-    expect(wheelSeconds(100, false)).toBe(1);
-    expect(wheelSeconds(-100, false)).toBe(-1);
+    expect(wheelSeconds(wheelNotches(100), false)).toBe(1);
+    expect(wheelSeconds(wheelNotches(-120), false)).toBe(-1);
   });
   it("skips five seconds with Shift", () => {
-    expect(wheelSeconds(100, true)).toBe(5);
+    expect(wheelSeconds(wheelNotches(100), true)).toBe(5);
   });
   it("ignores zero movement", () => {
-    expect(wheelSeconds(0, false)).toBe(0);
+    expect(wheelSeconds(wheelNotches(0), false)).toBe(0);
+  });
+  it("moves a little for a small touchpad movement, not a whole second", () => {
+    expect(wheelSeconds(wheelNotches(4), false)).toBeCloseTo(0.04);
+  });
+  it("counts scroll lines", () => {
+    expect(wheelNotches(3, 1)).toBe(1);
   });
 });

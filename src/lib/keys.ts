@@ -16,6 +16,7 @@ export type KeyAction =
   | { kind: "loop" }
   | { kind: "undo" | "redo" }
   | { kind: "step"; unit: "frame" | "second"; dir: 1 | -1 }
+  | { kind: "zoom"; dir: 1 | -1 | 0 }
   | { kind: "markIn" }
   | { kind: "markOut" }
   | { kind: "remove" }
@@ -47,6 +48,16 @@ export function keyAction(key: string, ctx: KeyContext): KeyAction | null {
     case "ArrowRight":
       action = { kind: "step", unit: ctx.shift ? "second" : "frame", dir: k === "ArrowLeft" ? -1 : 1 };
       break;
+    case "+":
+    case "=":
+      action = { kind: "zoom", dir: 1 };
+      break;
+    case "-":
+      action = { kind: "zoom", dir: -1 };
+      break;
+    case "0":
+      action = { kind: "zoom", dir: 0 };
+      break;
     case "i":
       action = { kind: "markIn" };
       break;
@@ -62,6 +73,6 @@ export function keyAction(key: string, ctx: KeyContext): KeyAction | null {
       break;
   }
   // while exporting, the preview stays usable but the highlights are locked
-  if (ctx.exporting && action && !["jump", "toggle", "step", "loop"].includes(action.kind)) return null;
+  if (ctx.exporting && action && !["jump", "toggle", "step", "loop", "zoom"].includes(action.kind)) return null;
   return action;
 }

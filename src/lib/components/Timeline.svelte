@@ -1,16 +1,24 @@
 <script lang="ts">
-  import { fmtClock, fmtTime } from "$lib/format";
+  import { untrack } from "svelte";
+  import { waveformPart } from "$lib/api";
+  import { fmtClock, fmtExact, fmtTime } from "$lib/format";
   import { addSection, moveSection, numbered, resizeSection, type Edge, type Section } from "$lib/sections";
-  import { actualStart, wheelSeconds } from "$lib/slider";
+  import { actualStart, wheelNotches, wheelSeconds } from "$lib/slider";
+  import { follow, fullView, inView, isZoomed, pan, tickTimes, zoomAt, type View } from "$lib/zoom";
 
   let {
+    path,
     duration,
     currentTime,
+    playing,
     onseek,
     onscrub,
     activeId,
     peaks,
+    hasSound,
+    showWave,
     thumbs,
+    thumbCount,
     keyframes,
     showActualStart,
     pendingIn,
@@ -19,14 +27,21 @@
     locked,
     sections = $bindable([]),
     selected = $bindable(null),
+    zoomed = $bindable(false),
+    waveReady = $bindable(false),
   }: {
+    path: string;
     duration: number;
     currentTime: number;
+    playing: boolean;
     onseek: (t: number) => void;
     onscrub?: (t: number) => void;
     activeId?: number;
     peaks: number[];
+    hasSound: boolean;
+    showWave: boolean;
     thumbs: string | null;
+    thumbCount: number;
     keyframes: number[];
     showActualStart: boolean;
     pendingIn: number | null;
@@ -35,10 +50,13 @@
     locked: boolean;
     sections?: Section[];
     selected?: number | null;
+    zoomed?: boolean;
+    waveReady?: boolean;
   } = $props();
 
   type Drag =
     | { kind: "scrub" }
+    | { kind: "pan"; grab: number }
     | { kind: "draw"; from: number; to: number; x0: number; moved: boolean }
     | { kind: "move"; id: number; t0: number; base: Section[]; x0: number; moved: boolean }
     | { kind: "resize"; id: number; edge: Edge };
@@ -53,9 +71,82 @@
   let scrubRaf = 0;
   let queuedScrubTime: number | null = null;
 
-  const pct = (t: number) => `${(t / duration) * 100}%`;
-  const ticks = $derived(tickTimes(duration));
-  const peakMax = $derived(Math.max(1, ...peaks));
+  // svelte-ignore state_referenced_locally (the page makes a new timeline for each recording)
+  let view: View = $state.raw(fullView(duration));
+  $effect(() => {
+    zoomed = isZoomed(view, duration);
+  });
+
+  const pct = (t: number) => `${((t - view.start) / view.span) * 100}%`;
+  const width = (seconds: number) => `${(seconds / view.span) * 100}%`;
+  const ofAll = (seconds: number) => `${(seconds / duration) * 100}%`;
+  const ticks = $derived(tickTimes(view));
+
+  /** Finer peaks for the stretch on screen and a bit around it. */
+  let part = $state.raw<{ start: number; span: number; peaks: number[] } | null>(null);
+  const PART_VIEW = 120;
+  const partFits = $derived(
+    !!part &&
+      zoomed &&
+      view.start >= part.start - 0.01 &&
+      view.start + view.span <= part.start + part.span + 0.01 &&
+      part.span <= view.span * 4,
+  );
+  $effect(() => {
+    if (!zoomed || !hasSound || !showWave || partFits || view.span > PART_VIEW) return;
+    const start = Math.max(0, view.start - view.span / 2);
+    const span = Math.min(view.span * 2, duration - start);
+    const timer = setTimeout(() => {
+      waveformPart(path, start, span)
+        .then((values) => {
+          if (values.length) part = { start, span, peaks: values };
+        })
+        .catch(() => {});
+    }, 120);
+    return () => clearTimeout(timer);
+  });
+  const wave = $derived(
+    // no overall waveform means a silent recording, or one over 30 minutes long
+    partFits && part && (peaks.length || part.peaks.some(Boolean))
+      ? part
+      : { start: 0, span: duration, peaks },
+  );
+  const peakMax = $derived(Math.max(1, ...peaks, ...wave.peaks));
+  $effect(() => {
+    waveReady = wave.peaks.length > 0;
+  });
+
+  /** Zoomed in, pictures keep their shape instead of stretching. */
+  const tiles = $derived.by(() => {
+    if (!zoomed || !trackWidth) return [];
+    const n = Math.max(1, Math.round(trackWidth / 82));
+    return Array.from({ length: n }, (_, i) => {
+      const at = Math.floor(((view.start + ((i + 0.5) / n) * view.span) / duration) * thumbCount);
+      return `${(Math.min(thumbCount - 1, at) / Math.max(1, thumbCount - 1)) * 100}% 0`;
+    });
+  });
+
+  // Turn the page when playback runs off the edge, or when anything else moves the playhead.
+  // Looking around elsewhere while it plays is left alone.
+  let lastTime = 0;
+  $effect(() => {
+    const t = currentTime;
+    untrack(() => {
+      if (!drag && (!playing || inView(view, lastTime) || Math.abs(t - lastTime) > 1)) {
+        view = follow(view, t, duration);
+      }
+      lastTime = t;
+    });
+  });
+
+  /** 1 = closer, -1 = further away, 0 = the whole recording. */
+  export function zoom(dir: 1 | -1 | 0) {
+    if (dir === 0) view = fullView(duration);
+    else {
+      const anchor = inView(view, currentTime) ? currentTime : view.start + view.span / 2;
+      view = zoomAt(view, dir > 0 ? 2 : 0.5, anchor, duration);
+    }
+  }
   const list = $derived(numbered(sections));
 
   // Cache track bounds on resize so pointermove never forces synchronous layout reflow.
@@ -78,9 +169,10 @@
     };
   });
 
-  // Render all 320 waveform bars on one HiDPI canvas instead of 320 DOM nodes.
+  // Render the waveform bars on one HiDPI canvas instead of hundreds of DOM nodes.
   $effect(() => {
     const canvas = waveCanvas;
+    const { peaks, start, span } = wave;
     if (!canvas || !peaks.length || trackWidth <= 0) return;
     const rect = canvas.getBoundingClientRect();
     const cssW = Math.max(1, rect.width || trackWidth);
@@ -103,14 +195,16 @@
     const padBottom = 4;
     const innerH = Math.max(4, cssH - padTop - padBottom);
     const n = peaks.length;
-    const gap = cssW < n * 2 ? 0 : 1;
-    const barW = Math.max(1, (cssW - gap * (n - 1)) / n);
+    const slot = ((span / n) * cssW) / view.span;
+    const barW = Math.max(1, slot - (slot < 2 ? 0 : 1));
+    const first = Math.max(0, Math.floor(((view.start - start) / span) * n));
+    const last = Math.min(n, Math.ceil(((view.start + view.span - start) / span) * n));
 
     ctx.fillStyle = color;
-    for (let i = 0; i < n; i++) {
+    for (let i = first; i < last; i++) {
       const ratio = Math.max(0.04, Math.sqrt(peaks[i] / peakMax));
       const h = innerH * ratio;
-      const x = i * (barW + gap);
+      const x = i * slot - ((view.start - start) / view.span) * cssW;
       const y = padTop + (innerH - h) / 2;
       ctx.fillRect(x, y, barW, h);
     }
@@ -138,17 +232,32 @@
     onseek(t);
   }
 
-  function tickTimes(d: number): number[] {
-    const steps = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600];
-    const step = steps.find((s) => d / s <= 10) ?? 1200;
-    const out: number[] = [];
-    for (let t = 0; t <= d + 1e-6; t += step) out.push(t);
-    return out;
+  function timeAt(e: { clientX: number }): number {
+    const r = trackRect ?? track!.getBoundingClientRect();
+    const across = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+    return view.start + across * view.span;
   }
 
-  function timeAt(e: PointerEvent): number {
-    const r = trackRect ?? track!.getBoundingClientRect();
-    return Math.min(duration, Math.max(0, ((e.clientX - r.left) / r.width) * duration));
+  // Dragging past the edge of a zoomed timeline keeps moving it, so a highlight can outgrow the view.
+  let edgeRaf = 0;
+  let pointerX = 0;
+  function edgePan() {
+    edgeRaf = 0;
+    if (!drag || drag.kind === "pan" || !zoomed || !trackRect) return;
+    const past = pointerX < trackRect.left ? pointerX - trackRect.left : Math.max(0, pointerX - trackRect.right);
+    if (past) {
+      view = pan(view, (Math.max(-20, Math.min(20, past)) / 20) * view.span * 0.02, duration);
+      dragTo(pointerX);
+    }
+    edgeRaf = requestAnimationFrame(edgePan);
+  }
+  $effect(() => () => cancelAnimationFrame(edgeRaf));
+
+  function onOverviewDown(e: PointerEvent) {
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const t = ((e.clientX - r.left) / r.width) * duration;
+    if (!inView(view, t)) view = pan(view, t - (view.start + view.span / 2), duration);
+    begin(e, { kind: "pan", grab: t - view.start });
   }
 
   function begin(e: PointerEvent, d: Drag) {
@@ -156,8 +265,10 @@
     e.stopPropagation();
     if (track) trackRect = track.getBoundingClientRect();
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-    if (d.kind !== "scrub") oneditstart();
+    if (d.kind !== "scrub" && d.kind !== "pan") oneditstart();
     drag = d;
+    pointerX = e.clientX;
+    if (zoomed && !edgeRaf) edgeRaf = requestAnimationFrame(edgePan);
   }
 
   function onScrubDown(e: PointerEvent) {
@@ -190,27 +301,50 @@
   }
 
   function onWheel(e: WheelEvent) {
-    const step = wheelSeconds(e.deltaY, e.shiftKey);
-    if (step === 0) return;
-    e.preventDefault();
-    onseek(currentTime + step);
+    // Windows turns Shift + wheel into sideways scrolling
+    const delta = e.deltaY || (e.shiftKey ? e.deltaX : 0);
+    if (e.ctrlKey) {
+      // a touchpad pinch arrives as Ctrl + wheel too
+      e.preventDefault();
+      if (track) trackRect = track.getBoundingClientRect();
+      view = zoomAt(view, 1.5 ** -wheelNotches(delta, e.deltaMode), timeAt(e), duration);
+    } else if (!e.shiftKey && Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+      if (!zoomed) return;
+      e.preventDefault();
+      view = pan(view, (e.deltaX / Math.max(1, trackWidth)) * view.span, duration);
+    } else if (delta) {
+      e.preventDefault();
+      onseek(currentTime + wheelSeconds(wheelNotches(delta, e.deltaMode), e.shiftKey));
+    }
   }
 
   function onMove(e: PointerEvent) {
     const t = timeAt(e);
     hover = drag?.kind === "scrub" ? null : t;
+    pointerX = e.clientX;
+    if (drag) dragTo(e.clientX);
+  }
+
+  function dragTo(clientX: number) {
     if (!drag) return;
+    const t = timeAt({ clientX });
     switch (drag.kind) {
+      case "pan": {
+        const r = trackRect ?? track!.getBoundingClientRect();
+        const at = ((clientX - r.left) / r.width) * duration;
+        view = pan(view, at - drag.grab - view.start, duration);
+        break;
+      }
       case "scrub":
         scheduleScrub(t);
         break;
       case "draw":
         drag.to = t;
-        drag.moved ||= Math.abs(e.clientX - drag.x0) > 4;
+        drag.moved ||= Math.abs(clientX - drag.x0) > 4;
         break;
       case "move":
         // a sloppy click shouldn't shift the section
-        drag.moved ||= Math.abs(e.clientX - drag.x0) > 6;
+        drag.moved ||= Math.abs(clientX - drag.x0) > 6;
         if (drag.moved) sections = moveSection(drag.base, drag.id, t - drag.t0, duration);
         break;
       case "resize":
@@ -237,14 +371,15 @@
       // a click on a section selects it and puts the playhead where you clicked (Q/E jump to starts)
       onseek(timeAt(e));
     }
-    if (drag.kind !== "scrub") oneditend();
+    if (drag.kind !== "scrub" && drag.kind !== "pan") oneditend();
     drag = null;
   }
 </script>
 
 <div
   class="timeline"
-  class:scrubbing={drag?.kind === "scrub"}
+  class:scrubbing={drag?.kind === "scrub" || drag?.kind === "pan"}
+  class:zoomed
   role="presentation"
   onpointermove={onMove}
   onpointerup={onUp}
@@ -256,16 +391,39 @@
     class="ruler"
     role="presentation"
     onpointerdown={onScrubDown}
-    title="Drag to scrub · mouse wheel skips 1 s (Shift: 5 s)"
+    title="Drag to scrub · mouse wheel skips 1 s (Shift: 5 s) · Ctrl + wheel zooms"
   >
     {#each ticks as t}
-      <span class="tick" style:left={pct(t)}>{fmtTime(t).replace(/\.\d$/, "")}</span>
+      <span
+        class="tick"
+        class:first={t - view.start < view.span * 0.02}
+        class:last={view.start + view.span - t < view.span * 0.02}
+        style:left={pct(t)}>{view.span < 10 ? fmtTime(t) : fmtTime(t).replace(/\.\d$/, "")}</span
+      >
     {/each}
   </div>
+  {#if zoomed}
+    <div class="overview" role="presentation" title="Drag to move along the recording" onpointerdown={onOverviewDown}>
+      {#each sections as s (s.id)}
+        <i class="mark" style:left={ofAll(s.start)} style:width={ofAll(s.end - s.start)}></i>
+      {/each}
+      <i class="window" style:left={ofAll(view.start)} style:width={ofAll(view.span)}></i>
+    </div>
+  {/if}
 
   <div class="track" bind:this={track} role="presentation" onpointerdown={onTrackDown}>
-    {#if peaks.length}
+    {#if showWave && wave.peaks.length}
       <canvas class="wave" bind:this={waveCanvas} aria-hidden="true"></canvas>
+    {:else if zoomed && thumbs}
+      <div class="strip tiles">
+        {#each tiles as position}
+          <i
+            style:background-image={`url("${thumbs}")`}
+            style:background-size={`${thumbCount * 100}% 100%`}
+            style:background-position={position}
+          ></i>
+        {/each}
+      </div>
     {:else}
       <div class="strip" style:background-image={thumbs ? `url("${thumbs}")` : "none"}></div>
     {/if}
@@ -276,7 +434,7 @@
         <div
           class="lead"
           style:left={pct(real)}
-          style:width={pct(s.start - real)}
+          style:width={width(s.start - real)}
           title="Lossless cuts start at the closest point before your mark"
         >
           <span class="lead-label">starts {fmtClock(real)}</span>
@@ -286,11 +444,14 @@
         class="section"
         class:selected={activeId === s.id}
         style:left={pct(s.start)}
-        style:width={pct(s.end - s.start)}
+        style:width={width(s.end - s.start)}
         role="presentation"
         onpointerdown={(e) => onSectionDown(e, s)}
       >
-        <i class="badge">{s.number}</i>
+        <i
+          class="badge"
+          style:left={`calc(${(Math.max(0, view.start - s.start) / (s.end - s.start)) * 100}% + 6px)`}>{s.number}</i
+        >
         <span class="edge start" role="presentation" onpointerdown={(e) => onEdgeDown(e, s, "start")}></span>
         <span class="edge end" role="presentation" onpointerdown={(e) => onEdgeDown(e, s, "end")}></span>
       </div>
@@ -300,7 +461,7 @@
       <div
         class="section drawing"
         style:left={pct(Math.min(drag.from, drag.to))}
-        style:width={pct(Math.abs(drag.to - drag.from))}
+        style:width={width(Math.abs(drag.to - drag.from))}
       ></div>
     {/if}
 
@@ -310,10 +471,10 @@
   </div>
 
   {#if hover !== null && !drag}
-    <div class="ghost" style:left={pct(hover)}><span>{fmtTime(hover)}</span></div>
+    <div class="ghost" style:left={pct(hover)}><span>{view.span < 30 ? fmtExact(hover) : fmtTime(hover)}</span></div>
   {/if}
 
-  <div class="playhead" style:left={pct(currentTime)}>
+  <div class="playhead" class:away={!inView(view, currentTime)} style:left={inView(view, currentTime) ? pct(currentTime) : 0}>
     <span
       class="grab"
       role="slider"
@@ -355,16 +516,54 @@
     font-variant-numeric: tabular-nums;
     pointer-events: none;
   }
-  .tick:last-child:not(:first-child) {
+  .tick.last {
     transform: translateX(-100%);
   }
-  .tick:first-child {
+  .tick.first {
     transform: none;
+  }
+  .zoomed .tick {
+    top: 9px; /* geometry */
+  }
+  .overview {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 9px; /* geometry */
+    cursor: grab;
+  }
+  .overview::before,
+  .overview i {
+    content: "";
+    position: absolute;
+    top: 2px; /* geometry */
+    height: 5px; /* geometry */
+    border-radius: var(--r-pill);
+  }
+  .overview::before {
+    inset-inline: 0;
+    background: var(--panel-2);
+  }
+  .overview .mark {
+    min-width: 2px; /* geometry */
+    background: var(--accent);
+  }
+  .overview .window {
+    top: 0;
+    height: 9px; /* geometry */
+    min-width: 12px; /* geometry */
+    border: 1px solid var(--text);
+    background: var(--tint);
   }
   .track {
     position: relative;
     height: 58px; /* geometry */
     cursor: crosshair;
+  }
+  /* the 6 px keeps edge handles and the start label usable */
+  .zoomed .track {
+    clip-path: inset(-30px -6px); /* geometry */
   }
   .track:has(.wave) {
     isolation: isolate;
@@ -387,6 +586,13 @@
     background-color: var(--panel-2);
     background-size: 100% 100%;
     opacity: 0.55;
+  }
+  .tiles {
+    display: flex;
+    overflow: hidden;
+  }
+  .tiles i {
+    flex: 1;
   }
   .section {
     position: absolute;
@@ -429,7 +635,6 @@
   .badge {
     position: absolute;
     top: 2px; /* geometry */
-    left: 6px; /* geometry */
     font-style: normal;
     font-size: var(--t-xs);
     font-weight: var(--w-bold);
@@ -488,6 +693,9 @@
     background: var(--text);
     pointer-events: none;
     z-index: 3;
+  }
+  .playhead.away {
+    visibility: hidden;
   }
   /* big, forgiving grab zone: the knob plus a wide strip down the whole timeline */
   .grab {
