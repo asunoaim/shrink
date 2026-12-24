@@ -704,8 +704,7 @@ fn detect_and_cache_encoder(app: &AppHandle, tools: &Tools) -> Encoder {
 // Clipboard entries refer to files. Keep recent copies available after exit, and prune old
 // flat files plus expired hash subdirectories on startup.
 fn expire_clips(dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    for entry in entries.flatten() {
+    for entry in own_entries(dir) {
         let path = entry.path();
         let Ok(meta) = entry.metadata() else { continue };
         if meta.is_file() {
@@ -722,13 +721,21 @@ fn expire_clips(dir: &Path) {
     }
 }
 
+/// The files in one of shrink's own folders. Nothing when the folder is a link or junction:
+/// what it points to may belong to someone else, so it is never listed or deleted.
+fn own_entries(dir: &Path) -> Vec<std::fs::DirEntry> {
+    if !std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
+        return Vec::new();
+    }
+    std::fs::read_dir(dir).map(|entries| entries.flatten().collect()).unwrap_or_default()
+}
+
 /// Everything shrink can make again: copied clips, previews and timeline pictures.
 const CACHE_KINDS: [&str; 5] = ["prepared-clips", "proxies", "thumbs", "keyframes", "waveforms"];
 
 fn dir_size(dir: &Path) -> u64 {
-    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
-    entries
-        .flatten()
+    own_entries(dir)
+        .into_iter()
         .filter_map(|e| e.metadata().ok().map(|m| (e.path(), m)))
         .map(|(path, m)| if m.is_dir() { dir_size(&path) } else { m.len() })
         .sum()
@@ -737,8 +744,7 @@ fn dir_size(dir: &Path) -> u64 {
 /// Delete finished cache files, except those named after `keep` (the open recording).
 /// Files being written start with a dot and are left alone.
 fn clear_dir(dir: &Path, keep: Option<&str>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    for entry in entries.flatten() {
+    for entry in own_entries(dir) {
         let name = entry.file_name().to_string_lossy().into_owned();
         let path = entry.path();
         if entry.metadata().is_ok_and(|m| m.is_dir()) {
@@ -987,6 +993,31 @@ mod tests {
         assert_eq!(left, [".proxy-tmp-1.mp4", "aaaa.jpg", "aaaa.remux.mp4"]);
         clear_dir(d.path(), None);
         assert_eq!(dir_size(d.path()), 10);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_cache_folder_that_points_elsewhere_is_left_alone() {
+        let d = tempfile::tempdir().unwrap();
+        let (elsewhere, cache) = (d.path().join("elsewhere"), d.path().join("cache"));
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::fs::create_dir(&cache).unwrap();
+        let precious = elsewhere.join("precious.mp4");
+        std::fs::write(&precious, b"x").unwrap();
+        let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(30 * 86400);
+        std::fs::File::options().write(true).open(&precious).unwrap().set_modified(long_ago).unwrap();
+        // both the cache folder itself and a folder inside it
+        for link in [d.path().join("thumbs"), cache.join("hash")] {
+            let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&link).arg(&elsewhere).output().unwrap();
+            assert!(made.status.success(), "{made:?}");
+        }
+        for dir in [d.path().join("thumbs"), cache] {
+            assert_eq!(dir_size(&dir.join("hash")), 0);
+            clear_dir(&dir, None);
+            expire_clips(&dir);
+            assert!(precious.exists(), "{dir:?}");
+        }
+        assert_eq!(dir_size(&d.path().join("thumbs")), 0);
     }
 
     #[test]
