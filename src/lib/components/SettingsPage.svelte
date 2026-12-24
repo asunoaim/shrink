@@ -5,6 +5,7 @@
   import { getVersion } from "@tauri-apps/api/app";
   import { cacheSize, clearCache, type AudioDefault, type SaveTo, type Settings } from "$lib/api";
   import { fmtMb } from "$lib/format";
+  import { radioKeys } from "$lib/radio-keys";
 
   let {
     settings,
@@ -116,17 +117,17 @@
     <p class="help">Starting point for every clip. You can still change it in the export bar.</p>
     <div class="field">
       <span id="audio-l">Audio</span>
-      <div class="seg" role="radiogroup" aria-labelledby="audio-l">
+      <div class="seg" role="radiogroup" use:radioKeys aria-labelledby="audio-l">
         {#each audioOptions as [value, label]}
-          <button role="radio" aria-checked={settings.audio === value} class:on={settings.audio === value} onclick={() => set({ audio: value })}>{label}</button>
+          <button role="radio" aria-checked={settings.audio === value} tabindex={settings.audio === value ? 0 : -1} class:on={settings.audio === value} onclick={() => set({ audio: value })}>{label}</button>
         {/each}
       </div>
     </div>
     <div class="field">
       <span id="mode-l">Export as</span>
-      <div class="seg" role="radiogroup" aria-labelledby="mode-l">
-        <button role="radio" aria-checked={settings.startMode === "original"} class:on={settings.startMode === "original"} onclick={() => set({ startMode: "original" })}>Original quality</button>
-        <button role="radio" aria-checked={settings.startMode === "shrink"} class:on={settings.startMode === "shrink"} onclick={() => set({ startMode: "shrink" })}>Shrink to size</button>
+      <div class="seg" role="radiogroup" use:radioKeys aria-labelledby="mode-l">
+        <button role="radio" aria-checked={settings.startMode === "original"} tabindex={settings.startMode === "original" ? 0 : -1} class:on={settings.startMode === "original"} onclick={() => set({ startMode: "original" })}>Original quality</button>
+        <button role="radio" aria-checked={settings.startMode === "shrink"} tabindex={settings.startMode === "shrink" ? 0 : -1} class:on={settings.startMode === "shrink"} onclick={() => set({ startMode: "shrink" })}>Shrink to size</button>
       </div>
     </div>
     <div class="field">

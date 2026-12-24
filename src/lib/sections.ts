@@ -54,20 +54,27 @@ export function longest(list: Section[]): number {
 
 /** I key: move the selected section's start, or remember where a new one begins. */
 export function markIn(st: MarkState, t: number, duration: number): MarkState {
-  if (st.selected !== null && st.sections.some((s) => s.id === st.selected)) {
-    return { ...st, sections: resizeSection(st.sections, st.selected, "start", t, duration) };
+  const cut = st.sections.find((s) => s.id === st.selected);
+  // past its end you are marking the next moment, not squashing this one
+  if (cut && t <= cut.end - MIN_LEN) {
+    return { ...st, sections: resizeSection(st.sections, cut.id, "start", t, duration) };
   }
-  return { ...st, pendingIn: clamp(t, 0, duration) };
+  return { ...st, pendingIn: clamp(t, 0, duration), selected: null };
 }
 
-/** O key: move the selected section's end, or finish a new section at the playhead. */
+/**
+ * O key: move the selected section's end, or finish a new section at the playhead.
+ * With the start marked further on, the two marks swap. Returns `st` itself when the result is too short.
+ */
 export function markOut(st: MarkState, t: number, duration: number): MarkState {
-  if (st.selected !== null && st.sections.some((s) => s.id === st.selected)) {
-    return { ...st, sections: resizeSection(st.sections, st.selected, "end", t, duration) };
+  const cut = st.sections.find((s) => s.id === st.selected);
+  if (cut && t >= cut.start + MIN_LEN) {
+    return { ...st, sections: resizeSection(st.sections, cut.id, "end", t, duration) };
   }
-  const from = st.pendingIn !== null && st.pendingIn < t ? st.pendingIn : t - DEFAULT_LEN;
+  const sections = addSection(st.sections, st.pendingIn ?? t - DEFAULT_LEN, t, duration);
+  if (sections === st.sections) return st;
   // the new section stays unselected, so the next I/O pair starts another one
-  return { sections: addSection(st.sections, from, t, duration), pendingIn: null, selected: null };
+  return { sections, pendingIn: null, selected: null };
 }
 
 /** Tab / Shift+Tab: the next (+1) or previous (-1) section in time order, wrapping around. */

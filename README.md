@@ -48,6 +48,7 @@ Shared clips leave out the title, comments, location, dates and track names stor
 | ← / → | One frame back / forward |
 | Shift + ← / → | One second |
 | I / O | Start / end of a highlight |
+| Tab, then Enter | Reach a highlight and select it |
 | Delete | Remove the selected highlight |
 
 ## Ideas and bugs

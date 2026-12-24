@@ -93,6 +93,30 @@ describe("markIn / markOut", () => {
     st = markOut(st, 25, D);
     expect(st.sections[0]).toMatchObject({ start: 12, end: 25 });
   });
+  it("I past the end of the selected section starts a new one", () => {
+    let st = markIn({ sections: [s(1, 10, 20)], pendingIn: null, selected: 1 }, 40, D);
+    expect(st).toMatchObject({ sections: [s(1, 10, 20)], pendingIn: 40, selected: null });
+    st = markOut(st, 45, D);
+    expect(st.sections.map((x) => [x.start, x.end])).toEqual([
+      [10, 20],
+      [40, 45],
+    ]);
+  });
+  it("O before the start of the selected section leaves that section alone", () => {
+    const st = markOut({ sections: [s(1, 40, 50)], pendingIn: null, selected: 1 }, 30, D);
+    expect(st.sections.map((x) => [x.start, x.end])).toEqual([
+      [40, 50],
+      [20, 30],
+    ]);
+  });
+  it("O before a marked start swaps the two marks", () => {
+    const st = markOut({ sections: [], pendingIn: 30, selected: null }, 25, D);
+    expect(st.sections[0]).toMatchObject({ start: 25, end: 30 });
+  });
+  it("keeps the marked start when the result would be too short", () => {
+    const st: MarkState = { sections: [], pendingIn: 30, selected: null };
+    expect(markOut(st, 30.05, D)).toBe(st);
+  });
 });
 
 describe("removeSection / longest", () => {

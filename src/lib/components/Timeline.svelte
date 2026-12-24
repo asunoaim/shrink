@@ -24,6 +24,8 @@
     pendingIn,
     oneditstart,
     oneditend,
+    onpick,
+    ontooshort,
     locked,
     sections = $bindable([]),
     selected = $bindable(null),
@@ -47,6 +49,9 @@
     pendingIn: number | null;
     oneditstart: () => void;
     oneditend: () => void;
+    /** A highlight chosen with the keyboard or a screen reader. */
+    onpick: (s: Section) => void;
+    ontooshort: () => void;
     locked: boolean;
     sections?: Section[];
     selected?: number | null;
@@ -363,6 +368,7 @@
         const before = sections.length;
         sections = addSection(sections, drag.from, drag.to, duration);
         if (sections.length > before) selected = sections[sections.length - 1].id;
+        else ontooshort();
       } else {
         selected = null;
         onseek(timeAt(e));
@@ -411,7 +417,7 @@
     </div>
   {/if}
 
-  <div class="track" bind:this={track} role="presentation" onpointerdown={onTrackDown}>
+  <div class="track" bind:this={track} role="group" aria-label="Highlights" onpointerdown={onTrackDown}>
     {#if showWave && wave.peaks.length}
       <canvas class="wave" bind:this={waveCanvas} aria-hidden="true"></canvas>
     {:else if zoomed && thumbs}
@@ -445,7 +451,15 @@
         class:selected={activeId === s.id}
         style:left={pct(s.start)}
         style:width={width(s.end - s.start)}
-        role="presentation"
+        role="button"
+        tabindex="0"
+        data-highlight={s.id}
+        aria-pressed={activeId === s.id}
+        aria-label={`Highlight ${s.number}, ${fmtTime(s.start)} to ${fmtTime(s.end)}`}
+        aria-describedby="highlight-keys"
+        onfocus={() => (view = follow(view, s.start, duration))}
+        onclick={(e) => e.detail === 0 && onpick(s)}
+        onkeydown={(e) => e.key === "Enter" && onpick(s)}
         onpointerdown={(e) => onSectionDown(e, s)}
       >
         <i
@@ -469,6 +483,8 @@
       <div class="pending" style:left={pct(pendingIn)} title="Start marked. Press O to set the end."></div>
     {/if}
   </div>
+
+  <span id="highlight-keys" hidden>Press Enter to select, then I or O to move its start or end. Delete removes it.</span>
 
   {#if hover !== null && !drag}
     <div class="ghost" style:left={pct(hover)}><span>{view.span < 30 ? fmtExact(hover) : fmtTime(hover)}</span></div>

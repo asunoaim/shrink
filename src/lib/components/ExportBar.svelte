@@ -1,7 +1,10 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import type { AudioTrack, ClipOutcome, Encoder, Format, SizeAdvice } from "$lib/api";
   import { bytesToMb, fmtFormat, fmtMb, mbToBytes } from "$lib/format";
   import { posToValue, valueToPos } from "$lib/slider";
+  import { say } from "$lib/announce.svelte";
+  import { radioKeys } from "$lib/radio-keys";
 
   export type Phase = "idle" | "exporting" | "done";
   export type Progress = { clip: number; completed: number; count: number; fraction: number; eta: number | null; preparing: boolean };
@@ -120,6 +123,13 @@
       .filter(Boolean)
       .join(", "),
   );
+  $effect(() => {
+    if (phase !== "done") return;
+    untrack(() => {
+      const problem = failed.length ? ` ${failed[0].error}` : "";
+      say(`Export finished: ${summary || "nothing saved"}.${problem}${copiedToClipboard ? " Copied to clipboard." : ""}`);
+    });
+  });
   const chosenClean = $derived(
     !!chosenFormat &&
       !!advice?.suggestions.find(
@@ -129,6 +139,17 @@
 
   function showMb(mb: number) {
     return mb < 10 ? mb.toFixed(1) : Math.round(mb).toString();
+  }
+
+  /** One press is a step you can see and hear, not a thousandth of the track. */
+  function onSlideKey(e: KeyboardEvent) {
+    const dir = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 }[e.key];
+    if (!dir) return;
+    e.preventDefault();
+    if (dir > 0 && targetMb >= maxMb) return; // keep a remembered size that is larger than this clip
+    const step = targetMb < 10 || (targetMb === 10 && dir < 0) ? 0.5 : 1;
+    targetMb = Math.min(maxMb, Math.max(minMb, Math.round((targetMb + dir * step) / step) * step));
+    chosenFormat = null;
   }
 
   function onSlide(e: Event) {
@@ -195,10 +216,11 @@
         {@render chevron()}
       </button>
       <div id="output-options" class="options" bind:this={options} popover="auto">
-        <div class="seg" role="radiogroup" aria-label="Export mode">
+        <div class="seg" role="radiogroup" use:radioKeys aria-label="Export mode">
           <button
             role="radio"
             aria-checked={mode === "original"}
+            tabindex={mode === "original" ? 0 : -1}
             class:on={mode === "original"}
             onclick={() => (mode = "original")}
           >
@@ -207,6 +229,7 @@
           <button
             role="radio"
             aria-checked={mode === "shrink"}
+            tabindex={mode === "shrink" ? 0 : -1}
             class:on={mode === "shrink"}
             onclick={() => (mode = "shrink")}
           >
@@ -220,6 +243,7 @@
               <button
                 class="btn small"
                 class:ghost={targetMb !== mb}
+                aria-pressed={targetMb === mb}
                 onclick={() => {
                   setSize(mb);
                   options?.hidePopover();
@@ -241,12 +265,16 @@
                 value={Math.round(pos * 1000)}
                 oninput={onSlide}
                 onchange={() => onsize(targetMb)}
+                onkeydown={onSlideKey}
+                onkeyup={() => onsize(targetMb)}
                 aria-label="Target size per file"
+                aria-valuetext={`${showMb(targetMb)} MB`}
               />
             </div>
             {#if editing}
               <input
                 class="typed"
+                aria-label="Target size in MB"
                 use:focusSelect
                 bind:value={typed}
                 onblur={commitEdit}
@@ -297,7 +325,7 @@
                     ? `Left out: ${leftOut}`
                     : "The clip keeps this track."}
           </p>
-          <div class="chips" aria-label="Audio tracks">
+          <div class="chips" role="group" aria-label="Audio tracks">
             {#each tracks as t}
               <button
                 class="chip"
@@ -330,7 +358,7 @@
             <span class="muted">{count ? "Select a clip to copy" : "Drag on the timeline to mark a clip"}</span>
           {/if}
           {#if copied === "combine"}
-            <span class="combined-status" role="status">Copied {count} clips as one video{combinedSize ? ` · ${combinedSize}` : ""}</span>
+            <span class="combined-status">Copied {count} clips as one video{combinedSize ? ` · ${combinedSize}` : ""}</span>
           {/if}
         </div>
       {/if}
