@@ -207,10 +207,8 @@ pub fn proxy_remux_job(info: &ClipInfo, out: &Path) -> ExportJob {
 /// arrow stepping stays exact on 120 fps recordings), a keyframe every half second, zero B-frames
 /// for snappy scrubbing, and first audio track only.
 pub fn proxy_job(info: &ClipInfo, out: &Path, encoder: Encoder) -> ExportJob {
-    let scale = (info.height > PROXY_MAX_HEIGHT).then(|| {
-        let w = ((info.width as f64 * PROXY_MAX_HEIGHT as f64 / info.height as f64 / 2.0).round() as u32) * 2;
-        Format { width: w.max(2), height: PROXY_MAX_HEIGHT, fps: info.fps }
-    });
+    let source = Format { width: info.width, height: info.height, fps: info.fps };
+    let scale = (source.short_side() > PROXY_MAX_HEIGHT).then(|| source.scaled_to(PROXY_MAX_HEIGHT, info.fps));
     ExportJob {
         clip_number: 0,
         input: info.path.clone(),
@@ -230,7 +228,8 @@ pub fn proxy_job(info: &ClipInfo, out: &Path, encoder: Encoder) -> ExportJob {
             threads: None,
             source_format: Some(Format { width: info.width, height: info.height, fps: info.fps }),
             source_pix_fmt: info.pix_fmt.clone(),
-            source_codec: info.video_codec.clone(),
+            source_codec: super::plan::gpu_decode_codec(info),
+            source_hdr: info.hdr_transfer.clone(),
         },
     }
 }

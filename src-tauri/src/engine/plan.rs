@@ -73,9 +73,12 @@ pub enum JobKind {
         /// Source pixel format used to gate zscale and 10-bit GPU conversion.
         #[serde(skip)]
         source_pix_fmt: String,
-        /// Source video codec used to gate hardware decoding.
+        /// Source video codec used to gate hardware decoding. Empty when the frames need CPU filters.
         #[serde(skip)]
         source_codec: String,
+        /// Transfer curve of an HDR source, converted to normal colour.
+        #[serde(skip)]
+        source_hdr: Option<String>,
         #[serde(skip)]
         cuts: Vec<Section>,
     },
@@ -106,6 +109,25 @@ pub fn actual_start(keyframes: &[f64], start: f64) -> f64 {
 
 pub fn is_cuda_decodable(codec: &str) -> bool {
     matches!(codec, "h264" | "hevc" | "vp9" | "av1" | "mpeg2video" | "vc1")
+}
+
+/// Turning a rotated picture upright and converting HDR both happen on the CPU.
+pub fn gpu_decode_codec(info: &ClipInfo) -> String {
+    if info.rotated || info.hdr_transfer.is_some() { String::new() } else { info.video_codec.clone() }
+}
+
+/// HDR to normal colour. H.264 has no room for HDR, and chats show such files grey.
+/// Everything an ordinary screen can show stays as it is (white at 203 nits), and brighter
+/// highlights up to about 1000 nits are rolled off. `size` resizes first, which is much faster.
+fn sdr_filters(transfer: &str, size: Option<&Format>) -> [String; 5] {
+    let size = size.map(|f| format!("{}:{}:f=spline36:", f.width, f.height)).unwrap_or_default();
+    [
+        format!("zscale={size}tin={transfer}:pin=bt2020:min=bt2020nc:t=linear:npl=203"),
+        "format=gbrpf32le".into(),
+        "zscale=p=bt709".into(),
+        "tonemap=tonemap=mobius:param=0.8:desat=0:peak=5".into(),
+        "zscale=t=bt709:m=bt709:r=tv,format=yuv420p".into(),
+    ]
 }
 
 fn is_8bit_420(pix_fmt: &str) -> bool {
@@ -189,7 +211,8 @@ fn plan_outputs(
                         threads: None,
                         source_format: Some(source),
                         source_pix_fmt: info.pix_fmt.clone(),
-                        source_codec: info.video_codec.clone(),
+                        source_codec: gpu_decode_codec(info),
+                        source_hdr: info.hdr_transfer.clone(),
                         cuts: if combine { group.to_vec() } else { Vec::new() },
                     };
                     (s.start, kind, "mp4")
@@ -239,9 +262,11 @@ impl ExportJob {
                 scale,
                 gop,
                 fast_proxy,
+                source_hdr,
                 ..
             } => {
                 2u8.hash(&mut h);
+                source_hdr.hash(&mut h);
                 encoder.ffmpeg_name().hash(&mut h);
                 video_bitrate.hash(&mut h);
                 target_bytes.hash(&mut h);
@@ -309,6 +334,7 @@ impl ExportJob {
                 source_format,
                 source_pix_fmt,
                 source_codec,
+                source_hdr,
                 cuts,
                 ..
             } => {
@@ -359,7 +385,9 @@ impl ExportJob {
                         vfilters.push(format!("fps={}", fps(f.fps)));
                     }
                 }
-                if use_cuda {
+                if let Some(transfer) = source_hdr {
+                    vfilters.extend(sdr_filters(transfer, scale.as_ref().filter(|_| res_changed)));
+                } else if use_cuda {
                     if let Some(f) = scale.filter(|_| res_changed) {
                         let algo = if *fast_proxy { "bilinear" } else { "bicubic" };
                         vfilters.push(format!("scale_cuda={}:{}:interp_algo={algo}:format=nv12", f.width, f.height));
@@ -464,6 +492,9 @@ mod tests {
             fps: 120.0,
             video_codec: "hevc".into(),
             pix_fmt: "yuv420p".into(),
+            rotated: false,
+            hdr: false,
+            hdr_transfer: None,
             audio_tracks: (0..tracks)
                 .map(|i| AudioTrack { index: i, channels: 2, title: None, codec: "aac".into() })
                 .collect(),
@@ -678,6 +709,29 @@ mod tests {
             *threads = Some(4);
         }
         assert_eq!(job_cpu.logical_cache_key(1234, 5678), job_gpu.logical_cache_key(1234, 5678));
+    }
+
+    #[test]
+    fn hdr_is_converted_after_resizing_and_never_decoded_on_the_gpu() {
+        let mut i = info(1, "mp4");
+        (i.hdr, i.hdr_transfer, i.pix_fmt) = (true, Some("smpte2084".into()), "yuv420p10le".into());
+        let format = Some(Format { width: 1280, height: 720, fps: 60.0 });
+        let mut j = jobs(&i, &req(&[(5.0, 20.0)], Mode::Shrink { target_bytes: 10 * MIB, format }, &[0])).remove(0);
+        if let JobKind::Encode { hw_decode, source_codec, .. } = &mut j.kind {
+            assert!(!is_cuda_decodable(source_codec));
+            *hw_decode = true;
+        }
+        let a = j.args();
+        assert!(!a.contains(&"cuda".to_string()));
+        let g = graph(&a);
+        assert!(g.contains("fps=60,zscale=1280:720:f=spline36:tin=smpte2084"), "{g}");
+        assert!(g.ends_with("zscale=t=bt709:m=bt709:r=tv,format=yuv420p[vout]"), "{g}");
+
+        let same_size = jobs(&i, &req(&[(5.0, 20.0)], shrink(10), &[0]));
+        assert!(graph(&same_size[0].args()).contains("zscale=tin=smpte2084"));
+        // a lossless copy stays HDR
+        let copy = jobs(&i, &req(&[(5.0, 20.0)], Mode::Original, &[0]));
+        assert!(!copy[0].args().iter().any(|x| x.contains("tonemap")));
     }
 
     #[test]

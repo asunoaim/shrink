@@ -18,8 +18,9 @@ export function fmtTime(sec: number): string {
   return `${m}:${s.toFixed(1).padStart(4, "0")}`;
 }
 
-/** "1080p · 120 fps", the one way a format is written anywhere. */
-export const fmtFormat = (f: { height: number; fps: number }) => `${f.height}p · ${Math.round(f.fps)} fps`;
+/** "1080p · 120 fps", the one way a format is written anywhere. A vertical 1080 × 1920 is 1080p too. */
+export const fmtFormat = (f: { width: number; height: number; fps: number }) =>
+  `${Math.min(f.width, f.height)}p · ${Math.round(f.fps)} fps`;
 
 /** m:ss, with tenths only when the time isn't a whole second. */
 export function fmtClock(sec: number): string {

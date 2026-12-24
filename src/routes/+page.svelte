@@ -34,7 +34,7 @@
     type Settings,
     type SizeAdvice,
   } from "$lib/api";
-  import { fmtTime, fmtMb, mbToBytes } from "$lib/format";
+  import { fmtFormat, fmtTime, fmtMb, mbToBytes } from "$lib/format";
   import { doneOutputs, mergeRetry, retrySections } from "$lib/exporting";
   import { keyAction } from "$lib/keys";
   import { DEFAULT_SETTINGS, initialTracks, migrateTargetMb, resolveOutDir } from "$lib/settings";
@@ -751,9 +751,9 @@
   <header>
     <div class="logo"><img src="/shrink.svg" width="25" alt="" />shrink</div>
     <div class="file">
-      {#if screen === "settings"}<b>Settings</b>{:else if info}<b>{fileName(info.path)}</b>{info.height}p · {Math.round(
-          info.fps,
-        )} fps · {fmtMb(info.sizeBytes)}{/if}
+      {#if screen === "settings"}<b>Settings</b>{:else if info}<b>{fileName(info.path)}</b>{fmtFormat(info)}{info.hdr
+          ? " · HDR"
+          : ""} · {fmtMb(info.sizeBytes)}{/if}
     </div>
     <PatchNotes />
     <UpdateNotice busy={phase === "exporting" || !!job || loading} bind:installing={installingUpdate} />
@@ -902,6 +902,7 @@
         onprepare={prepare}
         onstop={stopPrepare}
         {source}
+        hdr={info.hdr}
         tracks={info.audioTracks}
         count={sections.length}
         encoder={view.encoder ?? detectedEncoder}

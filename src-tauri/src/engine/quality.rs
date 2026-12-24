@@ -24,6 +24,23 @@ pub struct Format {
     pub fps: f64,
 }
 
+impl Format {
+    /// What "720p" counts: the height, or the width of a vertical video.
+    pub fn short_side(&self) -> u32 {
+        self.width.min(self.height)
+    }
+
+    /// The same shape at another "p", with even sides as H.264 needs.
+    pub fn scaled_to(&self, short: u32, fps: f64) -> Format {
+        let even = |side: u32| ((side as f64 * short as f64 / self.short_side() as f64 / 2.0).round() as u32).max(1) * 2;
+        if self.height <= self.width {
+            Format { width: even(self.width), height: short, fps }
+        } else {
+            Format { width: short, height: even(self.height), fps }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Suggestion {
@@ -91,9 +108,9 @@ pub fn advice(source_bytes: u64, source_duration: f64, longest: f64, target_byte
 
 /// Lower resolution/fps options for `src`, best (most pixels per second) first.
 pub fn candidates(src: &Format) -> Vec<Format> {
-    let mut heights: Vec<u32> = HEIGHT_LADDER.iter().copied().filter(|h| *h <= src.height).collect();
-    if !heights.contains(&src.height) {
-        heights.insert(0, src.height);
+    let mut heights: Vec<u32> = HEIGHT_LADDER.iter().copied().filter(|h| *h <= src.short_side()).collect();
+    if !heights.contains(&src.short_side()) {
+        heights.insert(0, src.short_side());
     }
     let mut rates = vec![src.fps];
     for r in [60.0, 30.0] {
@@ -105,8 +122,9 @@ pub fn candidates(src: &Format) -> Vec<Format> {
     let mut out: Vec<Format> = heights
         .iter()
         .flat_map(|&h| {
-            let w = ((src.width as f64 * h as f64 / src.height as f64 / 2.0).round() as u32) * 2;
-            rates.iter().map(move |&fps| Format { width: w, height: h, fps })
+            // the source's own size stays exactly as it is, odd sides included
+            let keep = h == src.short_side();
+            rates.iter().map(move |&fps| if keep { Format { fps, ..*src } } else { src.scaled_to(h, fps) })
         })
         .filter(|f| f != src)
         .collect();
@@ -144,7 +162,7 @@ pub fn suggestions(target_bytes: u64, duration: f64, has_audio: bool, src: &Form
     let tall = |fps: f64| -> Vec<Format> {
         all.iter()
             .copied()
-            .filter(|f| f.fps == fps && f.height >= MIN_FULL_FPS_HEIGHT.min(src.height))
+            .filter(|f| f.fps == fps && f.short_side() >= MIN_FULL_FPS_HEIGHT.min(src.short_side()))
             .collect()
     };
     let full = tall(src.fps);
@@ -229,6 +247,15 @@ mod tests {
         // sorted best (most pixels per second) first
         let rates: Vec<f64> = c.iter().map(|f| f.width as f64 * f.height as f64 * f.fps).collect();
         assert!(rates.windows(2).all(|w| w[0] >= w[1]));
+    }
+
+    #[test]
+    fn vertical_video_keeps_its_shape_and_counts_its_width() {
+        let src = Format { width: 1080, height: 1920, fps: 60.0 };
+        let c = candidates(&src);
+        assert!(c.contains(&Format { width: 720, height: 1280, fps: 60.0 }), "{c:?}");
+        assert!(c.contains(&Format { width: 480, height: 854, fps: 30.0 }), "{c:?}");
+        assert!(c.iter().all(|f| f.height > f.width));
     }
 
     #[test]

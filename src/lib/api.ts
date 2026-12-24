@@ -18,6 +18,7 @@ export type ClipInfo = {
   height: number;
   fps: number;
   videoCodec: string;
+  hdr: boolean;
   audioTracks: AudioTrack[];
   keyframes: number[];
 };

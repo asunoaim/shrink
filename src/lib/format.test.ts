@@ -25,8 +25,9 @@ describe("sizes", () => {
 
 describe("fmtFormat", () => {
   it("always writes fps", () => {
-    expect(fmtFormat({ height: 1080, fps: 119.88 })).toBe("1080p · 120 fps");
-    expect(fmtFormat({ height: 720, fps: 60 })).toBe("720p · 60 fps");
+    expect(fmtFormat({ width: 1920, height: 1080, fps: 119.88 })).toBe("1080p · 120 fps");
+    expect(fmtFormat({ width: 1280, height: 720, fps: 60 })).toBe("720p · 60 fps");
+    expect(fmtFormat({ width: 720, height: 1280, fps: 60 })).toBe("720p · 60 fps");
   });
 });
 
