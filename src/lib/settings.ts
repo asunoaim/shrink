@@ -9,7 +9,7 @@ export const DEFAULT_SETTINGS: Settings = {
   audio: "first",
   lastAudio: [0],
   startMode: "original",
-  targetMb: 25,
+  targetMb: 20, // fits a free Discord account
 };
 
 export type OutDir = { kind: "ask"; title: string } | { kind: "dir"; dir: string };

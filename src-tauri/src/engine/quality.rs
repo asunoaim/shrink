@@ -40,6 +40,12 @@ pub fn video_bitrate(target_bytes: u64, duration: f64, has_audio: bool) -> u64 {
     ((total - audio) * (1.0 - SAFETY)).max(0.0) as u64
 }
 
+/// Smallest file that still leaves the minimum video bitrate.
+pub fn min_bytes(duration: f64, has_audio: bool) -> u64 {
+    let audio = if has_audio { AUDIO_BPS as f64 } else { 0.0 };
+    (((MIN_VIDEO_BPS + 1) as f64 / (1.0 - SAFETY) + audio) * duration / 8.0).ceil() as u64
+}
+
 /// Bits per pixel per frame.
 pub fn bpp(video_bps: u64, f: &Format) -> f64 {
     video_bps as f64 / (f.width as f64 * f.height as f64 * f.fps)
@@ -72,8 +78,7 @@ pub struct SizeAdvice {
 
 /// Advice for the longest section, since it's the one that needs the most room.
 pub fn advice(source_bytes: u64, source_duration: f64, longest: f64, target_bytes: u64, has_audio: bool, src: &Format) -> SizeAdvice {
-    let audio = if has_audio { AUDIO_BPS as f64 } else { 0.0 };
-    let min = ((MIN_VIDEO_BPS as f64 / (1.0 - SAFETY) + audio) * longest / 8.0).ceil() as u64;
+    let min = min_bytes(longest, has_audio);
     let max = slider_max_bytes(source_bytes, source_duration, longest);
     SizeAdvice {
         slider_min_bytes: min.max(MIB).min(max),
@@ -119,7 +124,8 @@ const MIN_FULL_FPS_HEIGHT: u32 = 720;
 /// One-click fixes for a tight target, keeping the frame rate as long as possible:
 /// 1. full fps at 720p or higher (the highest clean one),
 /// 2. otherwise a lower fps (60, or 30 for 60 fps sources) at 720p or higher,
-/// 3. otherwise the best clean (or smallest) format of any kind.
+/// 3. otherwise the best clean (or smallest) format of any kind, but never above 60 fps:
+///    at these sizes the picture needs the bits more than the motion does.
 ///
 /// The first entry is the suggestion; the second, if any, keeps more of the source.
 /// Empty when the source format is fine.
@@ -160,6 +166,7 @@ pub fn suggestions(target_bytes: u64, duration: f64, has_audio: bool, src: &Form
         return out;
     }
     // nothing clean at 720p+: best clean of anything, else the smallest
+    let all: Vec<Format> = all.into_iter().filter(|f| src.fps <= 60.0 || f.fps <= 60.0).collect();
     if all.is_empty() {
         return Vec::new();
     }
@@ -258,6 +265,22 @@ mod tests {
         let s = suggestions(8 * MIB, 30.0, true, &src);
         assert_eq!(s[0].format, Format { width: 1280, height: 720, fps: 30.0 }, "{s:?}");
         assert_eq!(s[1].format, Format { width: 1280, height: 720, fps: 60.0 });
+    }
+
+    #[test]
+    fn below_720p_never_spends_bits_on_120_fps() {
+        // 10 MB for 36 s used to suggest 360p at 120 fps
+        let s = suggestions(10 * MIB, 36.0, true, &QHD120);
+        assert_eq!(s[0].format, Format { width: 854, height: 480, fps: 60.0 }, "{s:?}");
+        assert_eq!(s[1].format, Format { width: 1280, height: 720, fps: 60.0 });
+    }
+
+    #[test]
+    fn min_bytes_is_just_enough() {
+        for (len, audio) in [(0.5, true), (3.0, false), (61.7, true), (3600.0, true)] {
+            assert!(video_bitrate(min_bytes(len, audio), len, audio) >= MIN_VIDEO_BPS, "{len}");
+            assert!(video_bitrate(min_bytes(len, audio) * 99 / 100, len, audio) < MIN_VIDEO_BPS, "{len}");
+        }
     }
 
     #[test]
