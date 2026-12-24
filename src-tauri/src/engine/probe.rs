@@ -211,6 +211,30 @@ pub fn video_seconds(tools: &Tools, path: &Path) -> Result<Option<f64>> {
     Ok(num(&video["duration"]).or_else(|| video["tags"]["DURATION"].as_str().and_then(clock)))
 }
 
+/// How far into each part (start, end) of a recording its picture reaches, added up.
+/// Reads packets without decoding them, so damaged video still counts as being there.
+pub fn picture_seconds(tools: &Tools, path: &Path, parts: &[(f64, f64)]) -> Result<f64> {
+    let head = run_ffprobe(tools, &["-v", "error", "-show_entries", "format=start_time", "-of", "csv=p=0"], path)?;
+    let offset = head.trim().parse::<f64>().unwrap_or(0.0);
+    let mut total = 0.0;
+    for &(start, end) in parts {
+        let range = format!("{:.6}%{:.6}", start + offset, end + offset);
+        let csv = run_ffprobe(
+            tools,
+            &["-v", "error", "-select_streams", "v:0", "-read_intervals", &range,
+                "-show_entries", "packet=pts_time", "-of", "csv=p=0"],
+            path,
+        )?;
+        total += csv
+            .lines()
+            .filter_map(|l| l.split(',').next()?.trim().parse::<f64>().ok())
+            .map(|t| t - offset)
+            .filter(|t| (start..end).contains(t))
+            .fold(0.0, |last, t| f64::max(last, t - start));
+    }
+    Ok(total)
+}
+
 /// "00:01:02.500000000" to 62.5.
 fn clock(s: &str) -> Option<f64> {
     s.split(':').try_fold(0.0, |total, part| part.trim().parse::<f64>().ok().map(|n| total * 60.0 + n))

@@ -16,10 +16,13 @@ type NumberedSection = Section & { number: number };
 
 /** What "Try again" exports: unfinished clips that are still on the timeline, as they are now. */
 export function retrySections(exported: NumberedSection[], outcomes: ClipOutcome[], current: Section[]): NumberedSection[] {
-  return exported.flatMap((s) => {
-    const now = current.find((c) => c.id === s.id);
-    return now && outcomes[s.number - 1]?.kind !== "done" ? [{ ...now, number: s.number }] : [];
-  });
+  // in time order like the engine's results, also when a clip was moved past another
+  return exported
+    .flatMap((s) => {
+      const now = current.find((c) => c.id === s.id);
+      return now && outcomes[s.number - 1]?.kind !== "done" ? [{ ...now, number: s.number }] : [];
+    })
+    .sort((a, b) => a.start - b.start);
 }
 
 export function doneOutputs(outcomes: ClipOutcome[]): string[] {
