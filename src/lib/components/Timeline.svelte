@@ -153,6 +153,9 @@
     }
   }
   const list = $derived(numbered(sections));
+  /** All highlights together are one Tab stop. Q and E move between them. */
+  let focused: number | null = $state(null);
+  const tabStop = $derived(focused ?? activeId ?? list[0]?.id);
 
   // Cache track bounds on resize so pointermove never forces synchronous layout reflow.
   $effect(() => {
@@ -452,12 +455,16 @@
         style:left={pct(s.start)}
         style:width={width(s.end - s.start)}
         role="button"
-        tabindex="0"
+        tabindex={tabStop === s.id ? 0 : -1}
         data-highlight={s.id}
         aria-pressed={activeId === s.id}
         aria-label={`Highlight ${s.number}, ${fmtTime(s.start)} to ${fmtTime(s.end)}`}
         aria-describedby="highlight-keys"
-        onfocus={() => (view = follow(view, s.start, duration))}
+        onfocus={() => {
+          focused = s.id;
+          view = follow(view, s.start, duration);
+        }}
+        onblur={() => (focused = null)}
         onclick={(e) => e.detail === 0 && onpick(s)}
         onkeydown={(e) => e.key === "Enter" && onpick(s)}
         onpointerdown={(e) => onSectionDown(e, s)}
@@ -484,7 +491,7 @@
     {/if}
   </div>
 
-  <span id="highlight-keys" hidden>Press Enter to select, then I or O to move its start or end. Delete removes it.</span>
+  <span id="highlight-keys" hidden>Q and E go to the previous or next highlight. Enter selects this one, Delete removes it.</span>
 
   {#if hover !== null && !drag}
     <div class="ghost" style:left={pct(hover)}><span>{view.span < 30 ? fmtExact(hover) : fmtTime(hover)}</span></div>

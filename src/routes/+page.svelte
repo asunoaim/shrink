@@ -798,7 +798,6 @@
       [["Mouse wheel"], "One second. With Shift, five seconds"],
       [["Ctrl", "Mouse wheel"], "Zoom the timeline"],
       [["+"], ["-"], ["0"], "Zoom in, zoom out, show the whole recording"],
-      [["Tab"], ["Enter"], "Reach a highlight, select it"],
       [["Delete"], "Remove the selected highlight"],
       [["Ctrl", "Z"], ["Ctrl", "Y"], "Undo, redo a highlight edit"],
       [["Esc"], "Clear the selection"],
