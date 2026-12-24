@@ -2,7 +2,7 @@
 
 use super::encoder::Encoder;
 use super::plan::{is_cuda_decodable, ExportJob, JobKind};
-use super::probe::video_seconds;
+use super::probe::{picture_seconds, video_seconds};
 use super::process_job::app_job;
 use super::tools::{Tool, Tools};
 use super::{EngineError, Result};
@@ -98,6 +98,7 @@ pub fn run_job_ex(
                 })
             } else {
                 check_video(tools, &job.output, job.duration, &job.kind)?;
+                check_nothing_lost(tools, &job)?;
                 Ok(len)
             }
         });
@@ -221,8 +222,28 @@ fn check_video(tools: &Tools, output: &Path, expected: f64, kind: &JobKind) -> R
     }
 }
 
+/// A picture that stops early is fine when the recording's own picture stops there too.
+/// When the recording goes on, frames were lost on the way and the clip isn't finished.
+fn check_nothing_lost(tools: &Tools, job: &ExportJob) -> Result<()> {
+    let parts: Vec<(f64, f64)> = match &job.kind {
+        JobKind::Remux { .. } | JobKind::Encode { target_bytes: None, .. } => return Ok(()),
+        JobKind::Encode { cuts, .. } if !cuts.is_empty() => cuts.iter().map(|c| (c.start, c.end)).collect(),
+        _ => vec![(job.start, job.start + job.duration)],
+    };
+    let Ok(Some(got)) = video_seconds(tools, &job.output) else { return Ok(()) };
+    if job.duration - got <= 1.0 {
+        return Ok(()); // nearly every clip ends here, without reading the recording again
+    }
+    // no answer is no proof of damage
+    let Ok(there) = picture_seconds(tools, &job.input, &parts) else { return Ok(()) };
+    if there - got > 1.0 {
+        return Err(EngineError::Damaged(format!("{got:.2} s of video, the recording has {there:.2} s")));
+    }
+    Ok(())
+}
+
 /// Lossless cuts end a few frames early and a still picture can end early too,
-/// so only a file that lost most of its video counts.
+/// so only a file that lost most of its video counts. `check_nothing_lost` looks closer.
 fn is_cut_short(got: f64, expected: f64) -> bool {
     got < expected * 0.5 && expected - got > 1.0
 }

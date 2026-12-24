@@ -27,6 +27,22 @@ describe("retrySections", () => {
   });
 });
 
+describe("retrying clips that swapped places", () => {
+  it("gives each clip its own result", () => {
+    const exported = [
+      { id: 1, start: 0, end: 5, number: 1 },
+      { id: 2, start: 10, end: 15, number: 2 },
+    ];
+    const moved = [{ id: 1, start: 30, end: 35 }, exported[1]];
+    const run = retrySections(exported, [failed, failed], moved);
+    // the engine answers in time order: clip 2 first
+    expect(run.map((s) => s.number)).toEqual([2, 1]);
+    const merged = mergeRetry([failed, failed], run.map((s) => s.number), [done("clip 2"), failed]);
+    expect(merged).toEqual([failed, done("clip 2")]);
+    expect(retrySections(exported, merged, moved).map((s) => s.number)).toEqual([1]);
+  });
+});
+
 describe("mergeRetry", () => {
   it("replaces only the retried clips, by clip number", () => {
     const before = [done("a - clip 1.mp4"), failed, done("a - clip 3.mp4")];
