@@ -69,6 +69,8 @@ export type ExportDone = { outcomes: ClipOutcome[]; copiedToClipboard: boolean }
 export const getSettings = () => invoke<Settings>("get_settings");
 export const setSettings = (settings: Settings) => invoke<void>("set_settings", { settings });
 export const folderExists = (path: string) => invoke<boolean>("folder_exists", { path });
+export const cacheSize = () => invoke<number>("cache_size");
+export const clearCache = () => invoke<number>("clear_cache");
 export const clipKeyframes = (path: string) => invoke<number[]>("clip_keyframes", { path });
 export const clipThumbs = (path: string) => invoke<string>("clip_thumbs", { path });
 

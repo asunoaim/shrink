@@ -424,6 +424,9 @@ impl ExportJob {
                 }
             }
         }
+        // Location, title, comments, dates and chapters stay with the recording.
+        // Rotation and colour are part of the stream, so they are kept.
+        a.extend(["-map_metadata", "-1", "-map_chapters", "-1"].map(String::from));
         // Keep +faststart on MP4 exports; skip second-pass file rewrite only on local proxy remuxes.
         if self.is_mp4_family() && !matches!(self.kind, JobKind::Remux { .. }) {
             a.extend(["-movflags".into(), "+faststart".into()]);
@@ -732,6 +735,14 @@ mod tests {
         // a lossless copy stays HDR
         let copy = jobs(&i, &req(&[(5.0, 20.0)], Mode::Original, &[0]));
         assert!(!copy[0].args().iter().any(|x| x.contains("tonemap")));
+    }
+
+    #[test]
+    fn shared_files_carry_no_tags() {
+        for mode in [Mode::Original, shrink(25)] {
+            let a = jobs(&info(1, "mp4"), &req(&[(0.0, 5.0)], mode, &[0]))[0].args();
+            assert!(pair(&a, "-map_metadata", "-1") && pair(&a, "-map_chapters", "-1"), "{a:?}");
+        }
     }
 
     #[test]

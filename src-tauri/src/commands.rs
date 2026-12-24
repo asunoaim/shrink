@@ -704,8 +704,7 @@ fn detect_and_cache_encoder(app: &AppHandle, tools: &Tools) -> Encoder {
 // Clipboard entries refer to files. Keep recent copies available after exit, and prune old
 // flat files plus expired hash subdirectories on startup.
 fn expire_clips(dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    for entry in entries.flatten() {
+    for entry in own_entries(dir) {
         let path = entry.path();
         let Ok(meta) = entry.metadata() else { continue };
         if meta.is_file() {
@@ -722,14 +721,81 @@ fn expire_clips(dir: &Path) {
     }
 }
 
+/// The files in one of shrink's own folders. Nothing when the folder is a link or junction:
+/// what it points to may belong to someone else, so it is never listed or deleted.
+fn own_entries(dir: &Path) -> Vec<std::fs::DirEntry> {
+    if !std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
+        return Vec::new();
+    }
+    std::fs::read_dir(dir).map(|entries| entries.flatten().collect()).unwrap_or_default()
+}
+
+/// Everything shrink can make again: copied clips, previews and timeline pictures.
+const CACHE_KINDS: [&str; 5] = ["prepared-clips", "proxies", "thumbs", "keyframes", "waveforms"];
+
+fn dir_size(dir: &Path) -> u64 {
+    own_entries(dir)
+        .into_iter()
+        .filter_map(|e| e.metadata().ok().map(|m| (e.path(), m)))
+        .map(|(path, m)| if m.is_dir() { dir_size(&path) } else { m.len() })
+        .sum()
+}
+
+/// Delete finished cache files, except those named after `keep` (the open recording).
+/// Files being written start with a dot and are left alone.
+fn clear_dir(dir: &Path, keep: Option<&str>) {
+    for entry in own_entries(dir) {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let path = entry.path();
+        if entry.metadata().is_ok_and(|m| m.is_dir()) {
+            clear_dir(&path, keep);
+            let _ = std::fs::remove_dir(&path); // only succeeds when empty
+        } else if !name.starts_with('.') && !keep.is_some_and(|k| name.starts_with(k)) {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+fn cache_total(app: &AppHandle) -> Result<u64> {
+    let root = app.path().app_cache_dir().map_err(|e| EngineError::InvalidRequest(e.to_string()))?;
+    Ok(CACHE_KINDS.iter().map(|kind| dir_size(&root.join(kind))).sum())
+}
+
+/// Bytes in shrink's temporary files.
+#[tauri::command]
+pub async fn cache_size(app: AppHandle) -> Result<u64> {
+    tauri::async_runtime::spawn_blocking(move || cache_total(&app))
+        .await
+        .map_err(|e| EngineError::InvalidRequest(e.to_string()))?
+}
+
+/// Delete the temporary files and return the bytes left. The open recording keeps its preview.
+#[tauri::command]
+pub async fn clear_cache(app: AppHandle) -> Result<u64> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        if state.exporting.load(Ordering::SeqCst) {
+            return Err(EngineError::InvalidRequest("wait until the clip is finished".into()));
+        }
+        let root = app.path().app_cache_dir().map_err(|e| EngineError::InvalidRequest(e.to_string()))?;
+        let open = state.clip().ok().and_then(|info| cache_file(&app, "thumbs", &info.path, "jpg").ok());
+        let keep = open.as_deref().and_then(Path::file_stem).map(|s| s.to_string_lossy().into_owned());
+        for kind in CACHE_KINDS {
+            clear_dir(&root.join(kind), keep.as_deref());
+        }
+        cache_total(&app)
+    })
+    .await
+    .map_err(|e| EngineError::InvalidRequest(e.to_string()))?
+}
+
 /// Find ffmpeg, load or detect the graphics-card encoder, and pre-probe any CLI clip
 /// while the window opens so the first clip opens immediately.
 pub fn warm_up(app: &AppHandle) {
-    if let Ok(dir) = clip_cache(app) {
-        expire_clips(&dir);
-    }
     if let Ok(cache_root) = app.path().app_cache_dir() {
-        expire_clips(&cache_root.join("proxies"));
+        for kind in CACHE_KINDS {
+            expire_clips(&cache_root.join(kind));
+        }
     }
     let state = app.state::<AppState>();
     let Ok(tools) = state.tools() else { return };
@@ -836,8 +902,21 @@ pub fn initial_file() -> Option<String> {
 }
 
 #[tauri::command]
-pub fn copy_to_clipboard(paths: Vec<PathBuf>) -> std::result::Result<(), String> {
-    clipboard::copy_files(&paths)
+pub fn copy_to_clipboard(app: AppHandle, paths: Vec<PathBuf>) -> std::result::Result<(), String> {
+    clipboard::copy_files(&paths)?;
+    // the seven days start again, also for a clip that was prepared last week
+    if let Ok(cache) = clip_cache(&app) {
+        for path in paths.iter().filter(|p| p.starts_with(&cache)) {
+            touch(path);
+        }
+    }
+    Ok(())
+}
+
+fn touch(path: &Path) {
+    if let Ok(file) = std::fs::File::options().write(true).open(path) {
+        let _ = file.set_modified(std::time::SystemTime::now());
+    }
 }
 
 fn settings_path(app: &AppHandle) -> std::result::Result<PathBuf, String> {
@@ -898,6 +977,62 @@ fn cache_file(app: &AppHandle, kind: &str, source: &Path, ext: &str) -> Result<P
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clearing_the_cache_spares_the_open_recording_and_unfinished_files() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir(d.path().join("hash")).unwrap();
+        for name in ["aaaa.jpg", "aaaa.remux.mp4", "bbbb.jpg", ".proxy-tmp-1.mp4", "hash/clip 1.mp4"] {
+            std::fs::write(d.path().join(name), [0; 10]).unwrap();
+        }
+        assert_eq!(dir_size(d.path()), 50);
+        clear_dir(d.path(), Some("aaaa"));
+        let mut left: Vec<_> =
+            std::fs::read_dir(d.path()).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        left.sort();
+        assert_eq!(left, [".proxy-tmp-1.mp4", "aaaa.jpg", "aaaa.remux.mp4"]);
+        clear_dir(d.path(), None);
+        assert_eq!(dir_size(d.path()), 10);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_cache_folder_that_points_elsewhere_is_left_alone() {
+        let d = tempfile::tempdir().unwrap();
+        let (elsewhere, cache) = (d.path().join("elsewhere"), d.path().join("cache"));
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::fs::create_dir(&cache).unwrap();
+        let precious = elsewhere.join("precious.mp4");
+        std::fs::write(&precious, b"x").unwrap();
+        let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(30 * 86400);
+        std::fs::File::options().write(true).open(&precious).unwrap().set_modified(long_ago).unwrap();
+        // both the cache folder itself and a folder inside it
+        for link in [d.path().join("thumbs"), cache.join("hash")] {
+            let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&link).arg(&elsewhere).output().unwrap();
+            assert!(made.status.success(), "{made:?}");
+        }
+        for dir in [d.path().join("thumbs"), cache] {
+            assert_eq!(dir_size(&dir.join("hash")), 0);
+            clear_dir(&dir, None);
+            expire_clips(&dir);
+            assert!(precious.exists(), "{dir:?}");
+        }
+        assert_eq!(dir_size(&d.path().join("thumbs")), 0);
+    }
+
+    #[test]
+    fn copying_an_old_clip_again_keeps_it_for_another_week() {
+        let d = tempfile::tempdir().unwrap();
+        let (old, copied) = (d.path().join("old.mp4"), d.path().join("copied.mp4"));
+        for f in [&old, &copied] {
+            std::fs::write(f, b"x").unwrap();
+            let week_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 86400);
+            std::fs::File::options().write(true).open(f).unwrap().set_modified(week_ago).unwrap();
+        }
+        touch(&copied);
+        expire_clips(d.path());
+        assert!(!old.exists() && copied.exists());
+    }
 
     fn info(path: &str) -> ClipInfo {
         ClipInfo {

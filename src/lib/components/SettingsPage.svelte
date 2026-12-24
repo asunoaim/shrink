@@ -3,13 +3,35 @@
   import { open } from "@tauri-apps/plugin-dialog";
   import { openUrl } from "@tauri-apps/plugin-opener";
   import { getVersion } from "@tauri-apps/api/app";
-  import type { AudioDefault, SaveTo, Settings } from "$lib/api";
+  import { cacheSize, clearCache, type AudioDefault, type SaveTo, type Settings } from "$lib/api";
+  import { fmtMb } from "$lib/format";
 
-  let { settings, onchange }: { settings: Settings; onchange: (s: Settings) => void } = $props();
+  let {
+    settings,
+    onchange,
+    oncleared,
+  }: { settings: Settings; onchange: (s: Settings) => void; oncleared: () => void } = $props();
+
+  let cached: number | null = $state(null);
+  let clearing: "no" | "busy" | "done" | "failed" = $state("no");
+
+  async function clear() {
+    clearing = "busy";
+    try {
+      cached = await clearCache();
+      oncleared();
+      clearing = "done";
+    } catch {
+      clearing = "failed";
+    }
+  }
 
   let version = $state("");
   onMount(() => {
     getVersion().then((v) => (version = v));
+    cacheSize()
+      .then((n) => (cached = n))
+      .catch(() => {});
   });
 
   // radios are bound to this, not directly to settings.saveTo: a cancelled
@@ -111,6 +133,23 @@
       <label for="size">Target size</label>
       <span class="num"><input id="size" type="number" min="1" max="1000" step="0.5" value={settings.targetMb} onchange={onSize} /> MB</span>
     </div>
+  </section>
+
+  <section class="card row" aria-labelledby="cache-h">
+    <div>
+      <h2 id="cache-h">Temporary files{cached === null ? "" : ` · ${fmtMb(cached)}`}</h2>
+      <p class="help flush" role="status">
+        {#if clearing === "done"}
+          Cleared.{cached ? " The open recording keeps its preview." : ""}
+        {:else if clearing === "failed"}
+          Couldn't clear them. Try again in a moment.
+        {:else}
+          Copied clips and previews. shrink deletes them after 7 days. If you clear them now, clips you copied can't be
+          pasted anymore. Exported clips are safe.
+        {/if}
+      </p>
+    </div>
+    <button class="btn ghost small" onclick={clear} disabled={clearing === "busy" || !cached}>Clear</button>
   </section>
 
   <footer class="foot">

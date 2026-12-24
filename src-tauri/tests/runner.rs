@@ -521,6 +521,42 @@ fn hdr_becomes_labelled_normal_colour() {
 }
 
 #[test]
+fn private_tags_stay_behind_and_rotation_does_not() {
+    let t = common::tools();
+    let dir = common::out_dir();
+    let src = dir.path().join("tagged.mp4");
+    let ok = t.cmd(Tool::Ffmpeg).args(["-v", "error", "-display_rotation:v:0", "90", "-i"]).arg(common::fixture_two_tracks())
+        .args(["-map", "0", "-c", "copy", "-metadata", "location=+12.3456-065.4321/", "-metadata", "title=SECRET",
+            "-metadata", "comment=SECRET", "-metadata", "artist=SECRET", "-metadata", "creation_time=2026-01-01T00:00:00Z"])
+        .arg(&src).status().unwrap();
+    assert!(ok.success());
+    let tags = |file: &Path| {
+        let out = t.cmd(Tool::Ffprobe).args(["-v", "error", "-show_entries", "format_tags:stream_tags", "-of", "json"])
+            .arg(file).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    assert!(tags(&src).contains("SECRET") && tags(&src).contains("12.34"), "{}", tags(&src));
+
+    for mode in [Mode::Original, Mode::Shrink { target_bytes: 300 * KIB, format: None }] {
+        let original = mode == Mode::Original;
+        let jobs = jobs_for(&src, dir.path(), &[(1.0, 3.0), (5.0, 7.0)], mode, &[0, 1], Encoder::X264);
+        let single = run_ok(&jobs[0]);
+        let joined = shrink_lib::engine::runner::prepare_file(&t, vec![jobs[0].clone(), jobs[1].clone()]
+            .into_iter().map(|mut j| { j.output = dir.path().join(format!("p{}.mp4", j.clip_number)); j }).collect(),
+            &CancelFlag::new(), &mut |_| {}).unwrap();
+        for file in [&single, &joined] {
+            let left = tags(file);
+            assert!(!left.contains("SECRET") && !left.contains("12.34") && !left.contains("2026-01-01"), "{left}");
+            let info = probe(&t, file).unwrap();
+            assert_eq!((info.width, info.height), (360, 640), "still upright");
+            assert_eq!(info.rotated, original);
+        }
+        std::fs::remove_file(single).unwrap();
+        std::fs::remove_file(joined).unwrap();
+    }
+}
+
+#[test]
 fn lost_picture_fails_but_a_recording_that_ends_on_a_still_picture_is_fine() {
     let t = common::tools();
     let dir = common::out_dir();
