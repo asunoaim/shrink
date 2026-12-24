@@ -519,3 +519,37 @@ fn hdr_becomes_labelled_normal_colour() {
         assert!(probe(&t, &copy).unwrap().hdr, "a lossless copy stays HDR");
     }
 }
+
+#[test]
+#[test]
+fn lost_picture_fails_but_a_recording_that_ends_on_a_still_picture_is_fine() {
+    let t = common::tools();
+    let dir = common::out_dir();
+    let make = |name: &str, seconds: &str| {
+        let file = dir.path().join(name);
+        let ok = t.cmd(Tool::Ffmpeg)
+            .args(["-v", "error", "-f", "lavfi", "-i", &format!("testsrc2=size=320x180:rate=30:duration={seconds}"),
+                "-f", "lavfi", "-i", "sine=frequency=440:duration=10", "-c:v", "libx264", "-preset", "ultrafast",
+                "-g", "30", "-pix_fmt", "yuv420p", "-c:a", "aac"])
+            .arg(&file).status().unwrap();
+        assert!(ok.success());
+        file
+    };
+    let shrink = || Mode::Shrink { target_bytes: 400 * KIB, format: None };
+
+    // the picture simply ends after 6 of 10 seconds
+    let still = make("still.mkv", "6");
+    for mode in [Mode::Original, shrink()] {
+        run_ok(&jobs_for(&still, dir.path(), &[(0.0, 10.0)], mode, &[0], Encoder::X264)[0]);
+    }
+
+    // everything after 6 seconds is there but can't be decoded
+    let broken = dir.path().join("broken.mkv");
+    let ok = t.cmd(Tool::Ffmpeg).args(["-v", "error", "-i"]).arg(make("whole.mkv", "10"))
+        .args(["-map", "0", "-c", "copy", "-bsf:v", "noise=amount='if(gte(n,180),1,0)'"]).arg(&broken).status().unwrap();
+    assert!(ok.success());
+    let job = jobs_for(&broken, dir.path(), &[(0.0, 10.0)], shrink(), &[0], Encoder::X264).remove(0);
+    let r = run_job(&t, &job, &CancelFlag::new(), &mut |_| {});
+    assert!(matches!(r, Err(EngineError::Damaged(_))), "{r:?}");
+    assert!(!job.output.exists());
+}
