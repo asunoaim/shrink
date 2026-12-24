@@ -255,10 +255,12 @@
             {!selectedTracks.length
               ? "The clip will be silent."
               : mode === "shrink" && selectedTracks.length > 1
-                ? "The clip mixes these into one track."
+                ? `The clip mixes these into one track.${leftOut ? ` Left out: ${leftOut}` : ""}`
                 : mode === "original" && selectedTracks.length > 1
                   ? "The clip keeps these as separate tracks. Many chats play only the first."
-                  : "The clip has only this track."}
+                  : leftOut
+                    ? `Left out: ${leftOut}`
+                    : "The clip keeps this track."}
           </p>
           <div class="chips" aria-label="Audio tracks">
             {#each tracks as t}
