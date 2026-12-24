@@ -557,6 +557,9 @@ fn private_tags_stay_behind_and_rotation_does_not() {
 }
 
 #[test]
+}
+
+#[test]
 #[test]
 fn lost_picture_fails_but_a_recording_that_ends_on_a_still_picture_is_fine() {
     let t = common::tools();
