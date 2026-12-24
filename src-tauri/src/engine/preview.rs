@@ -154,8 +154,10 @@ fn bmp_dims(path: &Path) -> Option<(i32, i32)> {
 }
 
 fn thumbnail_strip_single(tools: &Tools, info: &ClipInfo, out_img: &Path, count: u32, height: u32) -> Result<()> {
+    // Without a named format, ffmpeg 9.0 refuses to write some recordings as JPEG.
+    let format = if is_jpeg(out_img) { ",format=yuvj420p" } else { "" };
     let filter = format!(
-        "fps={count}/{:.6}:start_time=0,{HOLD_LAST},scale=-2:{height}:flags=fast_bilinear,tile={count}x1",
+        "fps={count}/{:.6}:start_time=0,{HOLD_LAST},scale=-2:{height}:flags=fast_bilinear,tile={count}x1{format}",
         info.duration
     );
     let tmp_out = temp_sibling(out_img);
