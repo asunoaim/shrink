@@ -5,7 +5,7 @@
 A small Windows app for gameplay clips. Mark your highlights, then either
 
 - **save them losslessly**, without re-encoding, in the original quality (for montages), or
-- **shrink them to a size you pick**, e.g. 10 MB for Discord, with the best quality shrink can fit.
+- **shrink them to a size you pick**, e.g. 20 MB for Discord, with the best quality shrink can fit.
 
 It uses your graphics card to encode (NVIDIA, AMD or Intel) and falls back to the CPU.
 

@@ -167,7 +167,9 @@ fn plan_outputs(
                     let duration = length;
                     // never bigger than the section already is in original quality
                     let original = (info.size_bytes as f64 * duration / info.duration) as u64;
-                    let target_bytes = (*target_bytes).min(original.max(1));
+                    // ... unless the source is compressed so hard that its own share can't be encoded again
+                    let floor = quality::min_bytes(duration, !audio.is_empty());
+                    let target_bytes = (*target_bytes).min(original.max(floor));
                     let video_bitrate = quality::video_bitrate(target_bytes, duration, !audio.is_empty());
                     if video_bitrate < quality::MIN_VIDEO_BPS {
                         return Err(EngineError::InvalidRequest(format!(
@@ -717,6 +719,19 @@ mod tests {
             JobKind::Encode { target_bytes, video_bitrate, .. } => {
                 assert_eq!(*target_bytes, Some(cap));
                 assert_eq!(*video_bitrate, crate::engine::quality::video_bitrate(cap, 10.0, true));
+            }
+            k => panic!("{k:?}"),
+        }
+    }
+
+    #[test]
+    fn a_heavily_compressed_source_can_still_be_shrunk() {
+        let mut i = info(1, "mp4");
+        i.size_bytes = 200_000; // 70 s at 23 kbps
+        let j = jobs(&i, &req(&[(0.0, 10.0)], shrink(10), &[0]));
+        match &j[0].kind {
+            JobKind::Encode { target_bytes, .. } => {
+                assert_eq!(*target_bytes, Some(crate::engine::quality::min_bytes(10.0, true)));
             }
             k => panic!("{k:?}"),
         }

@@ -3,6 +3,9 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+/// Fits a free Discord account. A saved size is never changed.
+const DEFAULT_TARGET_MB: f64 = 20.0;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SaveTo {
@@ -52,7 +55,7 @@ impl Default for Settings {
             audio: AudioDefault::First,
             last_audio: vec![0],
             start_mode: StartMode::Original,
-            target_mb: 25.0,
+            target_mb: DEFAULT_TARGET_MB,
         }
     }
 }
@@ -64,7 +67,7 @@ pub fn load(path: &Path) -> Settings {
     };
     match serde_json::from_slice::<Settings>(&bytes) {
         Ok(mut s) => {
-            s.target_mb = if s.target_mb.is_finite() { s.target_mb.clamp(1.0, 1000.0) } else { 25.0 };
+            s.target_mb = if s.target_mb.is_finite() { s.target_mb.clamp(1.0, 1000.0) } else { DEFAULT_TARGET_MB };
             s
         }
         Err(_) => {
@@ -98,7 +101,17 @@ mod tests {
         assert_eq!(s, super::Settings::default());
         assert!(s.copy_to_clipboard);
         assert_eq!(s.save_to, super::SaveTo::Ask);
-        assert_eq!(s.target_mb, 25.0);
+        assert_eq!(s.target_mb, 20.0);
+    }
+
+    #[test]
+    fn a_saved_size_survives_a_new_default() {
+        let d = dir();
+        let p = d.path().join("settings.json");
+        std::fs::write(&p, r#"{"targetMb":25}"#).unwrap();
+        assert_eq!(super::load(&p).target_mb, 25.0);
+        std::fs::write(&p, r#"{"copyToClipboard":false}"#).unwrap();
+        assert_eq!(super::load(&p).target_mb, 20.0);
     }
 
     #[test]

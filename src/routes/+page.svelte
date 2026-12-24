@@ -30,14 +30,16 @@
     type ClipView,
     type Encoder,
     type Format,
+    type PreparedClip,
     type Settings,
     type SizeAdvice,
   } from "$lib/api";
-  import { fmtTime, bytesToMb, fmtMb, mbToBytes } from "$lib/format";
-  import { clampTarget, doneOutputs, mergeRetry, retrySections } from "$lib/exporting";
+  import { fmtTime, fmtMb, mbToBytes } from "$lib/format";
+  import { doneOutputs, mergeRetry, retrySections } from "$lib/exporting";
   import { keyAction } from "$lib/keys";
   import { DEFAULT_SETTINGS, initialTracks, migrateTargetMb, resolveOutDir } from "$lib/settings";
   import { record, restore, type History } from "$lib/history";
+  import { actualStart } from "$lib/slider";
   import { editsKey, type Edits } from "$lib/kept-edits";
   import type { MarkState } from "$lib/sections";
   import { longest, markIn, markOut, neighbour, numbered, removeSection, type Section } from "$lib/sections";
@@ -180,7 +182,7 @@
   let job = $state<"copy" | "combine" | "compare" | null>(null);
   let jobKey = $state("");
   let fraction = $state(0);
-  let preparedMap = $state<Record<string, string>>({});
+  let preparedMap = $state<Record<string, PreparedClip>>({});
   let copiedKey = $state("");
   let comparingKey = $state("");
   let revision = 0;
@@ -191,7 +193,16 @@
       : "",
   );
   const canCopyPreview = $derived(job === "compare" && !!activeCutKey && jobKey === activeCutKey);
-  const prepared = $derived(activeCutKey ? (preparedMap[activeCutKey] ?? "") : "");
+  const prepared = $derived(activeCutKey ? preparedMap[activeCutKey]?.path : undefined);
+  /** The finished file's size once there is one; before that, what a lossless copy will roughly be. */
+  const clipSize = $derived.by(() => {
+    if (!active || !info) return "";
+    const ready = preparedMap[activeCutKey];
+    if (ready) return fmtMb(ready.sizeBytes);
+    if (mode === "shrink" || !keyframesReady) return "";
+    const length = active.end - actualStart(info.keyframes, active.start);
+    return `about ${fmtMb((info.sizeBytes * length) / info.duration)}`;
+  });
   const combinedKey = $derived(
     info && orderedCuts.length > 1
       ? JSON.stringify([info.path, orderedCuts, mode, targetMb, chosenFormat, selectedTracks])
@@ -267,7 +278,7 @@
       if (revision !== version || (combine ? combinedKey : activeCutKey) !== key) return;
       preparedMap = { ...preparedMap, [key]: file };
       if (job !== "compare") {
-        await copyToClipboard([file]);
+        await copyToClipboard([file.path]);
         if (revision === version && (combine ? combinedKey : activeCutKey) === key) {
           copiedKey = key;
           rememberAudio();
@@ -333,13 +344,6 @@
         .catch(() => ticket === adviceTicket && (advice = null));
     });
     return () => cancelAnimationFrame(raf);
-  });
-
-  // a remembered or earlier target can be bigger than these sections can use
-  $effect(() => {
-    if (!advice || (sections.length > 1 && !combinedAdvice)) return;
-    const c = clampTarget(targetMb, bytesToMb(advice.sliderMinBytes), bytesToMb((combinedAdvice ?? advice).sliderMaxBytes));
-    if (c !== targetMb) targetMb = c;
   });
 
   /** Put the open recording's highlights aside and return the ones kept for `next`. */
@@ -884,6 +888,9 @@
         bind:targetMb
         bind:chosenFormat
         bind:selectedTracks
+        {clipSize}
+        combinedSize={preparedMap[combinedKey] ? fmtMb(preparedMap[combinedKey].sizeBytes) : ""}
+        onsize={(mb) => mb !== settings.targetMb && updateSettings({ ...settings, targetMb: mb })}
         {advice}
         {combinedAdvice}
         {active}

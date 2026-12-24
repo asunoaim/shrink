@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { AudioTrack, ClipOutcome, Encoder, Format, SizeAdvice } from "$lib/api";
-  import { bytesToMb, fmtFormat, fmtMb } from "$lib/format";
+  import { bytesToMb, fmtFormat, fmtMb, mbToBytes } from "$lib/format";
   import { posToValue, valueToPos } from "$lib/slider";
 
   export type Phase = "idle" | "exporting" | "done";
@@ -8,9 +8,12 @@
 
   let {
     mode = $bindable("original"),
-    targetMb = $bindable(25),
+    targetMb = $bindable(20),
     chosenFormat = $bindable(null),
     selectedTracks = $bindable([]),
+    clipSize,
+    combinedSize,
+    onsize,
     active,
     job,
     canCopyPreview,
@@ -40,6 +43,11 @@
     targetMb?: number;
     chosenFormat?: Format | null;
     selectedTracks?: number[];
+    /** "9.6 MB" or "about 96 MB" for the selected clip, empty when unknown. */
+    clipSize: string;
+    combinedSize: string;
+    /** The user settled on a size, so the next recording should start with it. */
+    onsize: (mb: number) => void;
     active?: { number: number; start: number; end: number };
     job: "copy" | "combine" | "compare" | null;
     canCopyPreview: boolean;
@@ -72,7 +80,15 @@
   const warnMb = $derived(advice ? bytesToMb(advice.warnMaxBytes) : 0);
   const pos = $derived(valueToPos(targetMb, minMb, maxMb));
   const zone = $derived(valueToPos(warnMb, minMb, maxMb));
-  const inZone = $derived(mode === "shrink" && !!advice?.tooSmall && !chosenFormat);
+  const tooLow = $derived(mode === "shrink" && !!advice && mbToBytes(targetMb) < advice.sliderMinBytes);
+  const inZone = $derived(mode === "shrink" && !tooLow && !!advice?.tooSmall && !chosenFormat);
+  /** Rounded up the way it is shown, so the number on the button really is enough. */
+  const enough = $derived(minMb < 10 ? Math.ceil(minMb * 10) / 10 : Math.ceil(minMb));
+  const combineNeeds = $derived(
+    mode === "shrink" && combinedAdvice && mbToBytes(targetMb) < combinedAdvice.sliderMinBytes
+      ? Math.ceil(bytesToMb(combinedAdvice.sliderMinBytes) * 10) / 10
+      : 0,
+  );
 
   let copyOptions = $state<HTMLDivElement>();
   let options = $state<HTMLDivElement>();
@@ -127,11 +143,20 @@
 
   function commitEdit() {
     const v = Number(typed.replace(",", "."));
-    if (Number.isFinite(v) && v > 0) {
-      targetMb = Math.min(maxMb, Math.max(minMb, v));
-      chosenFormat = null;
-    }
+    if (editing && Number.isFinite(v) && v > 0) setSize(Math.min(1000, Math.max(1, v)));
     editing = false;
+  }
+
+  function setSize(mb: number) {
+    targetMb = mb;
+    chosenFormat = null;
+    onsize(mb);
+  }
+
+  /** Small pictures have few details left, so a good bitrate alone doesn't make them look clean. */
+  function verdict(f: Format, clean: boolean): "clean" | "soft" | "blocky" {
+    if (!clean) return "blocky";
+    return Math.min(f.width, f.height) >= Math.min(720, source.width, source.height) ? "clean" : "soft";
   }
 
   function toggleTrack(i: number) {
@@ -189,13 +214,12 @@
 
         {#if mode === "shrink"}
           <div class="presets">
-            {#each [10, 25, 50, 100] as mb}
+            {#each [10, 20, 50, 100] as mb}
               <button
                 class="btn small"
                 class:ghost={targetMb !== mb}
                 onclick={() => {
-                  targetMb = Math.min(maxMb, Math.max(minMb, mb));
-                  chosenFormat = null;
+                  setSize(mb);
                   options?.hidePopover();
                 }}
               >
@@ -214,6 +238,7 @@
                 step="1"
                 value={Math.round(pos * 1000)}
                 oninput={onSlide}
+                onchange={() => onsize(targetMb)}
                 aria-label="Target size per file"
               />
             </div>
@@ -235,6 +260,11 @@
               </button>
             {/if}
           </div>
+          {#if advice && targetMb > maxMb}
+            <div class="size note">
+              This clip will be about {showMb(maxMb)} MB at most. That is its size in the recording.
+            </div>
+          {/if}
         {:else}
           <div class="size note">
             Your clip may start before your mark. How much earlier depends on the recording.
@@ -292,12 +322,12 @@
       {:else}
         <div class="summary">
           {#if active}
-            <span>Clip {active.number} · {(active.end - active.start).toFixed(1)}s</span>
+            <span>Clip {active.number} · {(active.end - active.start).toFixed(1)}s{clipSize ? ` · ${clipSize}` : ""}</span>
           {:else}
             <span class="muted">{count ? "Select a clip to copy" : "Drag on the timeline to mark a clip"}</span>
           {/if}
           {#if copied === "combine"}
-            <span class="combined-status" role="status">Copied {count} clips as one video</span>
+            <span class="combined-status" role="status">Copied {count} clips as one video{combinedSize ? ` · ${combinedSize}` : ""}</span>
           {/if}
         </div>
       {/if}
@@ -336,7 +366,7 @@
           <div id="copy-options" popover="auto" bind:this={copyOptions}>
             <button
               class="combine"
-              disabled={!!job}
+              disabled={!!job || !!combineNeeds}
               onclick={() => {
                 copyOptions?.hidePopover();
                 onprepare("combine");
@@ -344,7 +374,9 @@
             >
               <b>Combine and copy</b>
               <span>{count} clips in one video{mode === "shrink" ? ` · ${showMb(targetMb)} MB total` : ""}</span>
-              {#if mode === "shrink" && combinedAdvice?.tooSmall && !chosenFormat}
+              {#if combineNeeds}
+                <span class="warning">Needs at least {showMb(combineNeeds)} MB.</span>
+              {:else if mode === "shrink" && combinedAdvice?.tooSmall && !chosenFormat}
                 <span class="warning">Fast movement may look blocky.</span>
               {/if}
             </button>
@@ -353,15 +385,24 @@
       </div>
     </div>
 
-    {#if mode === "shrink" && chosenFormat}
+    {#if tooLow}
+      <div class="line">
+        <span class="dot">!</span>
+        <span><b>{showMb(targetMb)} MB is too small</b> <span class="muted"> · {count > 1 ? "The longest clip" : "This clip"} needs at least {showMb(enough)} MB.</span></span>
+        <span class="grow"></span>
+        <button class="fix" onclick={() => setSize(enough)}>Use {showMb(enough)} MB</button>
+      </div>
+    {:else if mode === "shrink" && chosenFormat}
       <div class="line">
         <span class="dot ok">✓</span>
         <span>
           Exporting at <b>{fmtFormat(chosenFormat)}</b>
           <span class="muted">
-            {chosenClean
-              ? `to fit ${showMb(targetMb)} MB cleanly.`
-              : `to fit ${showMb(targetMb)} MB. Fast movement may still look blocky.`}
+            to fit {showMb(targetMb)} MB. {{
+              clean: "Fast movement should hold up.",
+              soft: "The picture will be softer, but less blocky.",
+              blocky: "Fast movement may still look blocky.",
+            }[verdict(chosenFormat, chosenClean)]}
           </span>
         </span>
         <span class="grow"></span>
@@ -374,7 +415,7 @@
         <span class="grow"></span>
         {#each advice.suggestions as s}
           <button class="fix" class:alt={!s.suggested} onclick={() => (chosenFormat = s.format)}>
-            {s.suggested ? "Use " : ""}{fmtFormat(s.format)}{s.clean ? " · looks clean" : ""}
+            {s.suggested ? "Use " : ""}{fmtFormat(s.format)}{{ clean: " · should look clean", soft: " · softer", blocky: "" }[verdict(s.format, s.clean)]}
           </button>
         {/each}
       </div>

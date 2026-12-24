@@ -509,6 +509,14 @@ pub async fn waveform(app: AppHandle, path: PathBuf) -> Result<Vec<u16>> {
     .map_err(|e| EngineError::InvalidRequest(e.to_string()))?
 }
 
+/// A file ready for the clipboard or Compare.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreparedClip {
+    path: PathBuf,
+    size_bytes: u64,
+}
+
 /// Render one clipboard file with the same planner and size checks as Export.
 /// The editor checks that the cut still matches before updating the clipboard.
 #[tauri::command]
@@ -516,8 +524,8 @@ pub async fn prepare_clip(
     app: AppHandle,
     path: PathBuf,
     mut request: ExportRequest,
-) -> Result<PathBuf> {
-    tauri::async_runtime::spawn_blocking(move || {
+) -> Result<PreparedClip> {
+    let path = tauri::async_runtime::spawn_blocking(move || -> Result<PathBuf> {
         let state = app.state::<AppState>();
         if request.sections.len() != 1 {
             let ((jobs, tools), cancel) = state.begin_export(|| {
@@ -597,7 +605,9 @@ pub async fn prepare_clip(
         Ok(target_path)
     })
     .await
-    .map_err(|e| EngineError::InvalidRequest(e.to_string()))?
+    .map_err(|e| EngineError::InvalidRequest(e.to_string()))??;
+    let size_bytes = std::fs::metadata(&path)?.len();
+    Ok(PreparedClip { path, size_bytes })
 }
 
 /// Move a finished temp file into `target_path` without ever deleting a valid non-empty destination
