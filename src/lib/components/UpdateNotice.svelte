@@ -3,10 +3,11 @@
   import { check, type Update } from "@tauri-apps/plugin-updater";
   import { relaunch } from "@tauri-apps/plugin-process";
 
-  let { busy }: { busy: boolean } = $props();
+  // `installing` covers only the last step, when the app closes. Work can go on during the download.
+  let { busy, installing = $bindable(false) }: { busy: boolean; installing?: boolean } = $props();
 
   let update: Update | null = $state(null);
-  let status: "idle" | "installing" | "failed" = $state("idle");
+  let status: "idle" | "downloading" | "ready" | "failed" = $state("idle");
   let percent = $state(0);
 
   onMount(() => {
@@ -16,21 +17,34 @@
       .catch(() => {});
   });
 
-  async function install() {
+  async function download() {
     if (!update) return;
-    status = "installing";
+    status = "downloading";
+    percent = 0;
     let total = 0;
     let got = 0;
     try {
-      await update.downloadAndInstall((e) => {
+      await update.download((e) => {
         if (e.event === "Started") total = e.data.contentLength ?? 0;
         if (e.event === "Progress") {
           got += e.data.chunkLength;
           percent = total ? Math.round((got / total) * 100) : 0;
         }
       });
+      status = "ready";
+    } catch {
+      status = "failed";
+    }
+  }
+
+  async function install() {
+    if (!update || busy || installing) return;
+    installing = true;
+    try {
+      await update.install();
       await relaunch();
     } catch {
+      installing = false;
       status = "failed";
     }
   }
@@ -38,14 +52,19 @@
 
 {#if update}
   <div class="notice" title={update.body ?? ""}>
-    {#if status === "installing"}
-      <span>Updating… {percent}%</span>
+    {#if installing}
+      <span>Restarting…</span>
+    {:else if status === "downloading"}
+      <span>Downloading {percent}%</span>
+    {:else if status === "ready"}
+      <span>Update ready</span>
+      <button onclick={install} disabled={busy} title={busy ? "Finish the export first" : ""}>Restart</button>
     {:else if status === "failed"}
       <span>Update failed.</span>
-      <button onclick={install} disabled={busy}>Retry</button>
+      <button onclick={download}>Retry</button>
     {:else}
       <span>Version {update.version} is out</span>
-      <button onclick={install} disabled={busy} title={busy ? "Finish the export first" : ""}>Update &amp; restart</button>
+      <button onclick={download}>Update</button>
     {/if}
   </div>
 {/if}

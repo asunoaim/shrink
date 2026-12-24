@@ -10,7 +10,9 @@ export const MIN_LEN = 0.1;
 const DEFAULT_LEN = 10;
 
 const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x));
-const nextId = (list: Section[]) => list.reduce((m, s) => Math.max(m, s.id), 0) + 1;
+/** Never reuses the id of a removed section, so "Try again" can't mistake a new one for it. */
+let lastId = 0;
+const nextId = (list: Section[]) => (lastId = list.reduce((m, s) => Math.max(m, s.id), lastId) + 1);
 
 export function addSection(list: Section[], a: number, b: number, duration: number): Section[] {
   const start = clamp(Math.min(a, b), 0, duration);

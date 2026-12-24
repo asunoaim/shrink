@@ -168,6 +168,28 @@ pub fn probe_quick(tools: &Tools, path: &Path) -> Result<ClipInfo> {
     })
 }
 
+/// Length of a finished file's video in seconds, `None` when the container doesn't say.
+/// The container's own length can't be used: sound may run on after the picture stops.
+pub fn video_seconds(tools: &Tools, path: &Path) -> Result<Option<f64>> {
+    let json = run_ffprobe(
+        tools,
+        &["-v", "error", "-select_streams", "v:0", "-print_format", "json", "-show_streams"],
+        path,
+    )?;
+    let v: Value = serde_json::from_str(&json).map_err(|e| EngineError::Probe(e.to_string()))?;
+    let video = v["streams"]
+        .as_array()
+        .and_then(|s| s.first())
+        .ok_or_else(|| EngineError::Probe("no video stream".into()))?;
+    // mkv only stores a per-stream length as a tag
+    Ok(num(&video["duration"]).or_else(|| video["tags"]["DURATION"].as_str().and_then(clock)))
+}
+
+/// "00:01:02.500000000" to 62.5.
+fn clock(s: &str) -> Option<f64> {
+    s.split(':').try_fold(0.0, |total, part| part.trim().parse::<f64>().ok().map(|n| total * 60.0 + n))
+}
+
 /// Keyframe times from packet flags via ffprobe.
 fn scan_keyframes(tools: &Tools, path: &Path, start_time: f64) -> Result<Vec<f64>> {
     let csv = run_ffprobe(

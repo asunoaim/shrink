@@ -34,10 +34,11 @@
     type SizeAdvice,
   } from "$lib/api";
   import { fmtTime, bytesToMb, fmtMb, mbToBytes } from "$lib/format";
-  import { clampTarget, doneOutputs, mergeRetry } from "$lib/exporting";
+  import { clampTarget, doneOutputs, mergeRetry, retrySections } from "$lib/exporting";
   import { keyAction } from "$lib/keys";
   import { DEFAULT_SETTINGS, initialTracks, migrateTargetMb, resolveOutDir } from "$lib/settings";
   import { record, restore, type History } from "$lib/history";
+  import { editsKey, type Edits } from "$lib/kept-edits";
   import type { MarkState } from "$lib/sections";
   import { longest, markIn, markOut, neighbour, numbered, removeSection, type Section } from "$lib/sections";
   import Player from "$lib/components/Player.svelte";
@@ -101,6 +102,10 @@
   let gesture: MarkState | null = $state.raw(null);
   let looping = $state(false);
 
+  // Highlights of recordings opened earlier in this session.
+  const keptEdits = new Map<string, Edits>();
+  let previous = $state.raw<{ path: string; count: number } | null>(null);
+
   function snapshot(): MarkState {
     return { sections, selected, pendingIn };
   }
@@ -132,13 +137,17 @@
   let progress: Progress | null = $state(null);
   let outcomes: ClipOutcome[] = $state([]);
   let copiedToClipboard = $state(false);
-  let lastRun: { sections: (Section & { number: number })[]; outDir: string } | null = null;
+  let lastRun = $state.raw<{ sections: (Section & { number: number })[]; outDir: string } | null>(null);
   let runNumbers: number[] = []; // clip numbers in the current run, in order
   let clipFractions = new Map<number, number>();
   let clipDone = new Set<number>();
   let retrying = false;
   let picking = $state(false); // folder dialog open: a second Export click must not start another run
   let startedAt = 0;
+  let installingUpdate = $state(false); // the app is about to close, so nothing new may start
+  const removed = $derived(
+    (lastRun?.sections ?? []).filter((s) => !sections.some((c) => c.id === s.id)).map((s) => s.number),
+  );
 
   const info = $derived(view?.info ?? null);
   const source: Format = $derived(
@@ -226,7 +235,7 @@
       comparingKey = "";
       return;
     }
-    if (!info || loading || job || picking || phase !== "idle") return;
+    if (!info || loading || job || picking || installingUpdate || phase !== "idle") return;
     const combine = action === "combine";
     const cuts = combine ? orderedCuts : active ? [active] : [];
     if (cuts.length < (combine ? 2 : 1)) return;
@@ -324,13 +333,28 @@
     if (c !== targetMb) targetMb = c;
   });
 
+  /** Put the open recording's highlights aside and return the ones kept for `next`. */
+  function keepEdits(next: ClipView): Edits | undefined {
+    if (view) {
+      const key = editsKey(view.info);
+      if (sections.length || history.undo.length) keptEdits.set(key, { sections, selected, history });
+      else keptEdits.delete(key);
+      if (key !== editsKey(next.info)) {
+        previous = sections.length ? { path: view.info.path, count: sections.length } : null;
+      }
+    }
+    return keptEdits.get(editsKey(next.info));
+  }
+
   async function openPath(path: string) {
-    if (phase === "exporting" || job || loading || picking) return;
+    if (phase === "exporting" || job || loading || picking || installingUpdate) return;
     loading = true;
     loadingName = fileName(path);
     error = "";
     try {
       const v = await openClip(path);
+      finishGesture();
+      const kept = keepEdits(v);
       resetPreparedState();
       proxyTicket++;
       proxyStage = "none";
@@ -341,12 +365,12 @@
       const needsProactiveProxy = PROXY_CONTAINERS.has(v.info.containerExt.toLowerCase());
       src = needsProactiveProxy ? "" : fileUrl(v.info.path);
       advice = null;
-      history = { undo: [], redo: [] };
-      gesture = null;
+      history = kept?.history ?? { undo: [], redo: [] };
       looping = false;
-      sections = [];
-      selected = null;
+      sections = kept?.sections ?? [];
+      selected = kept?.selected ?? null;
       pendingIn = null;
+      lastRun = null;
       chosenFormat = null;
       mode = settings.startMode;
       targetMb = settings.targetMb;
@@ -439,7 +463,7 @@
   }
 
   async function runExport(ordered: (Section & { number: number })[], outDir?: string) {
-    if (!info || ordered.length === 0 || job || loading || picking || phase === "exporting") return;
+    if (!info || ordered.length === 0 || job || loading || picking || installingUpdate || phase === "exporting") return;
     let dir = outDir;
     if (!dir) {
       // set before the first await, so a second Export click meanwhile is ignored
@@ -509,8 +533,7 @@
   // "Try again": the failed clips keep their numbers and folder
   function retryFailed() {
     if (!lastRun) return;
-    const failed = lastRun.sections.filter((s) => outcomes[s.number - 1]?.kind !== "done");
-    runExport(failed, lastRun.outDir);
+    runExport(retrySections(lastRun.sections, outcomes, sections), lastRun.outDir);
   }
 
   function reveal() {
@@ -720,7 +743,7 @@
         )} fps · {fmtMb(info.sizeBytes)}{/if}
     </div>
     <PatchNotes />
-    <UpdateNotice busy={phase === "exporting" || !!job} />
+    <UpdateNotice busy={phase === "exporting" || !!job || loading} bind:installing={installingUpdate} />
     {#if screen === "settings"}
       <button class="btn ghost small" onclick={closeSettings}>← Back</button>
     {:else}
@@ -870,6 +893,7 @@
         {progress}
         {outcomes}
         {copiedToClipboard}
+        {removed}
         onexport={() => runExport(numbered(sections))}
         oncancel={() => cancelExport()}
         onreveal={reveal}
@@ -899,6 +923,14 @@
   {/if}
   {#if proxyProgress !== null}
     <div class="overlay">Preparing preview… {Math.round(proxyProgress * 100)}%</div>
+  {/if}
+  {#if previous && !error && phase === "idle" && screen === "editor"}
+    {@const back = previous}
+    <div class="toast quiet" role="status">
+      {back.count === 1 ? "1 highlight" : `${back.count} highlights`} in {fileName(back.path)} kept until you close shrink.
+      <button class="link" disabled={!!job || loading} onclick={() => openPath(back.path)}>Go back</button>
+      <button aria-label="Dismiss" onclick={() => (previous = null)}>✕</button>
+    </div>
   {/if}
   {#if view && error}
     <div class="toast" role="alert">{error} <button aria-label="Dismiss" onclick={() => (error = "")}>✕</button></div>
@@ -1150,5 +1182,13 @@
     background: transparent;
     color: var(--muted);
     margin-left: var(--s2);
+  }
+  .toast.quiet {
+    border-color: var(--line);
+    overflow-wrap: anywhere;
+  }
+  .toast .link {
+    color: var(--accent);
+    font-weight: var(--w-bold);
   }
 </style>

@@ -392,3 +392,53 @@ fn combined_video_shares_one_limit_including_audio() {
     let tiny = Mode::Shrink { target_bytes: 60 * KIB, format: None };
     assert!(matches!(combined_jobs(dir.path(), tiny, &[0]), Err(EngineError::InvalidRequest(_))));
 }
+
+/// Recordings whose container promises more video than it holds.
+fn unusable_recordings(t: &Tools, dir: &Path) -> Vec<std::path::PathBuf> {
+    let whole = common::fixture_two_tracks();
+    let front = dir.join("front.mp4");
+    let ok = t.cmd(Tool::Ffmpeg).args(["-v", "error", "-i"]).arg(&whole)
+        .args(["-map", "0", "-c", "copy", "-movflags", "+faststart"]).arg(&front).status().unwrap();
+    assert!(ok.success());
+    // the index is complete, the last 60 % of the data is gone
+    let bytes = std::fs::read(&front).unwrap();
+    let cut = dir.join("cut.mp4");
+    std::fs::write(&cut, &bytes[..bytes.len() * 4 / 10]).unwrap();
+    // the picture stops after 2 s, the sound goes on
+    let uneven = dir.join("uneven.mp4");
+    let ok = t.cmd(Tool::Ffmpeg).args(["-v", "error", "-t", "2", "-i"]).arg(&whole).arg("-i").arg(&whole)
+        .args(["-map", "0:v", "-map", "1:a:0", "-c", "copy"]).arg(&uneven).status().unwrap();
+    assert!(ok.success());
+    vec![cut, uneven]
+}
+
+#[test]
+fn a_clip_without_usable_video_fails_and_leaves_nothing() {
+    let t = common::tools();
+    let dir = common::out_dir();
+    for src in unusable_recordings(&t, dir.path()) {
+        let out = common::out_dir();
+        for mode in [Mode::Original, Mode::Shrink { target_bytes: 400 * KIB, format: None }] {
+            for audio in [&[0][..], &[][..]] {
+                let job = &jobs_for(&src, out.path(), &[(7.0, 9.0)], mode.clone(), audio, Encoder::X264)[0];
+                let r = run_job(&t, job, &CancelFlag::new(), &mut |_| {});
+                assert!(r.is_err(), "{src:?} {mode:?} {audio:?}");
+                assert!(!job.output.exists());
+            }
+        }
+    }
+}
+
+#[test]
+fn finished_mp4_and_mkv_report_their_video_length() {
+    let t = common::tools();
+    let dir = common::out_dir();
+    let mkv = dir.path().join("a.mkv");
+    let ok = t.cmd(Tool::Ffmpeg).args(["-v", "error", "-i"]).arg(common::fixture_two_tracks())
+        .args(["-map", "0", "-c", "copy"]).arg(&mkv).status().unwrap();
+    assert!(ok.success());
+    for file in [common::fixture_two_tracks(), mkv] {
+        let s = shrink_lib::engine::probe::video_seconds(&t, &file).unwrap().unwrap();
+        assert!((s - 10.0).abs() < 0.1, "{file:?}: {s}");
+    }
+}

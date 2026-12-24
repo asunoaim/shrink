@@ -2,6 +2,7 @@
 
 use super::encoder::Encoder;
 use super::plan::{is_cuda_decodable, ExportJob, JobKind};
+use super::probe::video_seconds;
 use super::process_job::app_job;
 use super::tools::{Tool, Tools};
 use super::{EngineError, Result};
@@ -96,6 +97,7 @@ pub fn run_job_ex(
                     log: "ffmpeg exited cleanly but wrote an empty file".into(),
                 })
             } else {
+                check_video(tools, &job.output, job.duration, &job.kind)?;
                 Ok(len)
             }
         });
@@ -105,8 +107,11 @@ pub fn run_job_ex(
                 let _ = std::fs::remove_file(&job.output);
                 return Err(EngineError::Cancelled);
             }
-            Err(EngineError::Ffmpeg { code, log }) => {
+            Err(e @ (EngineError::Ffmpeg { .. } | EngineError::Damaged(_))) => {
                 let _ = std::fs::remove_file(&job.output);
+                if e.is_disk_full() {
+                    return Err(e);
+                }
                 if let JobKind::Encode { hw_decode, encoder, video_bitrate, .. } = &mut job.kind {
                     // Tier 1: GPU decode failed -> fall back to CPU decode on the same encoder
                     if *hw_decode {
@@ -122,7 +127,7 @@ pub fn run_job_ex(
                         continue;
                     }
                 }
-                return Err(EngineError::Ffmpeg { code, log });
+                return Err(e);
             }
             Err(e) => {
                 let _ = std::fs::remove_file(&job.output);
@@ -193,7 +198,33 @@ pub fn prepare_file(tools: &Tools, jobs: Vec<ExportJob>, cancel: &CancelFlag, re
         let _ = std::fs::remove_file(&output);
         return Err(e);
     }
+    if let Err(e) = check_video(tools, &output, total, &JobKind::Copy) {
+        let _ = std::fs::remove_file(&output);
+        return Err(e);
+    }
     Ok(output)
+}
+
+/// ffmpeg can exit cleanly after writing sound only, or a fraction of a second of video,
+/// when a recording is damaged. Preview copies are left to the player.
+fn check_video(tools: &Tools, output: &Path, expected: f64, kind: &JobKind) -> Result<()> {
+    if matches!(kind, JobKind::Remux { .. } | JobKind::Encode { target_bytes: None, .. }) {
+        return Ok(());
+    }
+    match video_seconds(tools, output) {
+        Err(EngineError::Probe(m)) => Err(EngineError::Damaged(m)),
+        Err(e) => Err(e),
+        Ok(Some(got)) if is_cut_short(got, expected) => {
+            Err(EngineError::Damaged(format!("{got:.2} s of video instead of {expected:.2} s")))
+        }
+        Ok(_) => Ok(()),
+    }
+}
+
+/// Lossless cuts end a few frames early and a still picture can end early too,
+/// so only a file that lost most of its video counts.
+fn is_cut_short(got: f64, expected: f64) -> bool {
+    got < expected * 0.5 && expected - got > 1.0
 }
 
 /// Copy a cached clip to `output` in 1 MiB chunks while checking `cancel` between every chunk
@@ -419,7 +450,7 @@ pub fn run_all_parallel(
                         outcomes.lock().unwrap()[idx] = Some(outcome.clone());
                         let _ = tx.send(RunEvent::ClipFinished { clip_number: n, outcome });
                     }
-                    Err(EngineError::Ffmpeg { .. }) if is_hw_batch => {
+                    Err(e @ (EngineError::Ffmpeg { .. } | EngineError::Damaged(_))) if is_hw_batch && !e.is_disk_full() => {
                         // Hold back failure and retry sequentially on GPU (with CPU fallback enabled)
                         // in case parallel GPU sessions hit a driver session or VRAM limit.
                         let _ = tx.send(RunEvent::Progress { clip_number: n, fraction: 0.0 });
@@ -486,6 +517,15 @@ mod tests {
         let b = retry_bitrate(1_000_000, 1_000, 1_100);
         assert_eq!(b, (1_000_000.0 * (1000.0 / 1100.0) * 0.97) as u64);
         assert!(b < 1_000_000);
+    }
+
+    #[test]
+    fn only_a_mostly_missing_video_counts_as_cut_short() {
+        assert!(is_cut_short(0.3, 3.0));
+        assert!(is_cut_short(0.0, 1.5));
+        assert!(!is_cut_short(2.95, 3.0), "a lossless cut ends a few frames early");
+        assert!(!is_cut_short(1.8, 3.0));
+        assert!(!is_cut_short(0.05, 0.1), "tiny cuts are only checked for a video stream");
     }
 
     #[test]

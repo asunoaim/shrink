@@ -1,6 +1,7 @@
 // Export bookkeeping that doesn't touch the screen.
 
 import type { ClipOutcome } from "./api";
+import type { Section } from "./sections";
 
 /** Keep the size target inside the slider's range, rounded the way the slider shows it. */
 export function clampTarget(mb: number, min: number, max: number): number {
@@ -16,6 +17,16 @@ export function mergeRetry(previous: ClipOutcome[], retried: number[], results: 
     if (results[i]) merged[n - 1] = results[i];
   });
   return merged;
+}
+
+type NumberedSection = Section & { number: number };
+
+/** What "Try again" exports: unfinished clips that are still on the timeline, as they are now. */
+export function retrySections(exported: NumberedSection[], outcomes: ClipOutcome[], current: Section[]): NumberedSection[] {
+  return exported.flatMap((s) => {
+    const now = current.find((c) => c.id === s.id);
+    return now && outcomes[s.number - 1]?.kind !== "done" ? [{ ...now, number: s.number }] : [];
+  });
 }
 
 export function doneOutputs(outcomes: ClipOutcome[]): string[] {
