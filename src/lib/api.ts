@@ -104,4 +104,6 @@ export const prepareClip = (path: string, request: ExportRequest) =>
   invoke<PreparedClip>("prepare_clip", { path, request });
 export const onClipProgress = (f: (fraction: number) => void) =>
   listen<number>("clip-progress", (event) => f(event.payload));
+export const waveformPart = (path: string, start: number, span: number) =>
+  invoke<number[]>("waveform_part", { path, start, span });
 export const waveform = (path: string) => invoke<number[]>("waveform", { path });

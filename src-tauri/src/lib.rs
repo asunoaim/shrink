@@ -48,6 +48,7 @@ pub fn run() {
             commands::clip_thumbs,
             commands::size_advice,
             commands::waveform,
+            commands::waveform_part,
             commands::prepare_clip,
             commands::start_export,
             commands::cancel_export,

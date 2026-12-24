@@ -32,6 +32,12 @@ describe("keyAction", () => {
     expect(keyAction("i", ex)).toBeNull();
     expect(keyAction("Delete", ex)).toBeNull();
   });
+  it("zooms, also during export", () => {
+    expect(keyAction("=", idle)).toEqual({ kind: "zoom", dir: 1 });
+    expect(keyAction("-", { ...idle, exporting: true })).toEqual({ kind: "zoom", dir: -1 });
+    expect(keyAction("0", idle)).toEqual({ kind: "zoom", dir: 0 });
+    expect(keyAction("0", { ...idle, ctrl: true })).toBeNull();
+  });
   it("marks, removes and clears", () => {
     expect(keyAction("i", idle)).toEqual({ kind: "markIn" });
     expect(keyAction("O", idle)).toEqual({ kind: "markOut" });

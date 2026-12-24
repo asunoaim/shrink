@@ -509,6 +509,19 @@ pub async fn waveform(app: AppHandle, path: PathBuf) -> Result<Vec<u16>> {
     .map_err(|e| EngineError::InvalidRequest(e.to_string()))?
 }
 
+/// Peaks for the zoomed part of the timeline. Quick to read, so not cached on disk.
+#[tauri::command]
+pub async fn waveform_part(app: AppHandle, path: PathBuf, start: f64, span: f64) -> Result<Vec<u16>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let tools = state.tools()?;
+        let info = state.clip_if(&path)?;
+        preview::waveform_part(&tools, &info, start, span)
+    })
+    .await
+    .map_err(|e| EngineError::InvalidRequest(e.to_string()))?
+}
+
 /// A file ready for the clipboard or Compare.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]

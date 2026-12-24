@@ -116,3 +116,41 @@ fn parallel_jpeg_thumbnail_strip_has_exact_dimensions() {
     // 640x360 scaled to 72 px tall = 128 px wide, 12 tiles = 1536x72
     assert_eq!(dims, "1536,72");
 }
+
+#[test]
+fn zoomed_waveform_shows_where_the_sound_is() {
+    let t = common::tools();
+    let dir = common::out_dir();
+    let src = dir.path().join("beep.mkv");
+    // silence, then a tone from 4 s to 6 s
+    let ok = t.cmd(Tool::Ffmpeg)
+        .args(["-v", "error", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=30:duration=10",
+            "-f", "lavfi", "-i", "sine=frequency=440:duration=10,volume=enable='lt(t,4)+gt(t,6)':volume=0",
+            "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac"])
+        .arg(&src).status().unwrap();
+    assert!(ok.success());
+    let info = probe(&t, &src).unwrap();
+    let part = shrink_lib::engine::preview::waveform_part(&t, &info, 3.0, 4.0).unwrap();
+    assert_eq!(part.len(), 1200);
+    let loud = |second: f64| part[((second - 3.0) / 4.0 * 1200.0) as usize] > 500;
+    assert!(!loud(3.5) && loud(4.5) && loud(5.5) && !loud(6.5));
+    assert!(shrink_lib::engine::preview::waveform_part(&t, &info, 0.0, 9999.0).unwrap().is_empty());
+}
+
+#[test]
+fn thumbnails_fill_the_strip_after_the_last_keyframe() {
+    let t = common::tools();
+    let dir = common::out_dir();
+    let src = dir.path().join("sparse.mp4");
+    // one keyframe in 8 s of white
+    let ok = t.cmd(Tool::Ffmpeg)
+        .args(["-v", "error", "-f", "lavfi", "-i", "color=white:size=320x180:rate=30:duration=8",
+            "-c:v", "libx264", "-preset", "ultrafast", "-g", "9999", "-pix_fmt", "yuv420p"])
+        .arg(&src).status().unwrap();
+    assert!(ok.success());
+    let strip = dir.path().join("strip.jpg");
+    thumbnail_strip(&t, &probe(&t, &src).unwrap(), &strip, 24, 72).unwrap();
+    let out = t.cmd(Tool::Ffmpeg).args(["-v", "error", "-i"]).arg(&strip)
+        .args(["-vf", "crop=iw/24:ih:iw*23/24:0,scale=1:1", "-pix_fmt", "gray", "-f", "rawvideo", "-"]).output().unwrap();
+    assert!(out.stdout[0] > 200, "last picture is dark: {}", out.stdout[0]);
+}

@@ -23,8 +23,13 @@ export function actualStart(keyframes: number[], start: number): number {
   return best;
 }
 
-/** Seconds to skip for one mouse-wheel notch over the timeline (down = forward). */
-export function wheelSeconds(deltaY: number, shift: boolean): number {
-  if (deltaY === 0) return 0;
-  return Math.sign(deltaY) * (shift ? 5 : 1);
+/** Mouse-wheel notches in one wheel event. A touchpad sends many small fractions of one. */
+export function wheelNotches(delta: number, mode = 0): number {
+  if (mode === 1) return delta / 3; // lines
+  if (mode === 2) return delta; // pages
+  // one notch is 100 or 120 px depending on the device; both count as exactly one
+  return Math.abs(delta) >= 100 ? Math.sign(delta) * Math.round(Math.abs(delta) / 110) : delta / 100;
 }
+
+/** Seconds to skip for a wheel movement over the timeline (down = forward). */
+export const wheelSeconds = (notches: number, shift: boolean) => notches * (shift ? 5 : 1);

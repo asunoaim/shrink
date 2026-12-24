@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bytesToMb, fmtMb, fmtTime, mbToBytes, fmtClock, fmtFormat } from "./format";
+import { bytesToMb, fmtExact, fmtMb, fmtTime, mbToBytes, fmtClock, fmtFormat } from "./format";
 
 describe("fmtTime", () => {
   it("shows minutes, seconds and tenths", () => {
@@ -20,6 +20,15 @@ describe("sizes", () => {
   it("formats with one decimal under 100 MB", () => {
     expect(fmtMb(mbToBytes(24.14))).toBe("24.1 MB");
     expect(fmtMb(mbToBytes(243))).toBe("243 MB");
+  });
+});
+
+describe("fmtExact", () => {
+  it("changes with every frame at 120 fps", () => {
+    const seen = new Set(Array.from({ length: 240 }, (_, i) => fmtExact(i / 120)));
+    expect(seen.size).toBe(240);
+    expect(fmtExact(61.0333)).toBe("1:01.033");
+    expect(fmtExact(59.9999)).toBe("1:00.000");
   });
 });
 
