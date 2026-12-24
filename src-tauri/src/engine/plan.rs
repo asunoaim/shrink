@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 
 /// Sections shorter than this are treated as empty.
 const MIN_SECTION: f64 = 0.05;
+/// Tracks keep their own loudness in a mix. Only peaks that would distort are held down.
+const LIMITER: &str = "alimiter=limit=0.95:level=false:latency=true";
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Section {
@@ -407,7 +409,7 @@ impl ExportJob {
             many => {
                 let inputs: String = many.iter().map(|t| format!("[{i}:a:{t}]")).collect();
                 let label = format!("[aout{i}]");
-                graph.push(format!("{inputs}amix=inputs={}:normalize=0{label}", many.len()));
+                graph.push(format!("{inputs}amix=inputs={}:normalize=0,{LIMITER}{label}", many.len()));
                 Some(label)
             }
         }
@@ -593,7 +595,7 @@ mod tests {
     fn shrink_mixes_two_tracks_into_one() {
         let a = jobs(&info(3, "mp4"), &req(&[(0.0, 10.0)], shrink(25), &[1, 2]))[0].args();
         let g = graph(&a);
-        assert!(g.contains("[0:a:1][0:a:2]amix=inputs=2"), "{g}");
+        assert!(g.contains("[0:a:1][0:a:2]amix=inputs=2:normalize=0,alimiter="), "{g}");
         assert!(pair(&a, "-map", "[aout0]"));
     }
 

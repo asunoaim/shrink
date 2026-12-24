@@ -58,6 +58,12 @@
     setSettings(s).catch((e) => (error = `Couldn't save settings: ${e}`));
   }
 
+  /** For "Same as last time". A recording without sound says nothing about what someone wants to keep. */
+  function rememberAudio() {
+    if (!info?.audioTracks.length || String(settings.lastAudio) === String(selectedTracks)) return;
+    updateSettings({ ...settings, lastAudio: selectedTracks });
+  }
+
   function openSettings() {
     if (phase === "exporting" || job) return;
     player?.pause();
@@ -262,7 +268,10 @@
       preparedMap = { ...preparedMap, [key]: file };
       if (job !== "compare") {
         await copyToClipboard([file]);
-        if (revision === version && (combine ? combinedKey : activeCutKey) === key) copiedKey = key;
+        if (revision === version && (combine ? combinedKey : activeCutKey) === key) {
+          copiedKey = key;
+          rememberAudio();
+        }
       } else {
         player?.pause();
         player?.seek(currentTime >= cut.start && currentTime < cut.end ? currentTime : cut.start);
@@ -489,7 +498,7 @@
     if (!retrying) {
       lastRun = { sections: ordered, outDir: dir };
       outcomes = [];
-      updateSettings({ ...settings, lastAudio: selectedTracks });
+      rememberAudio();
     }
     runNumbers = ordered.map((s) => s.number);
     clipFractions = new Map(runNumbers.map((n) => [n, 0]));

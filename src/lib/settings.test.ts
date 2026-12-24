@@ -35,6 +35,7 @@ describe("initialTracks", () => {
   it("all tracks", () => expect(initialTracks("all", [], 3)).toEqual([0, 1, 2]));
   it("last used, keeping only tracks this clip has", () => expect(initialTracks("last", [1, 2, 4], 3)).toEqual([1, 2]));
   it("last used falls back to the first track", () => expect(initialTracks("last", [4], 2)).toEqual([0]));
+  it("last used stays muted", () => expect(initialTracks("last", [], 3)).toEqual([]));
   it("no audio means no tracks", () => {
     for (const a of ["first", "all", "last"] as const) expect(initialTracks(a, [0], 0)).toEqual([]);
   });
