@@ -25,6 +25,7 @@
     advice,
     combinedAdvice,
     source,
+    hdr,
     tracks,
     count,
     encoder,
@@ -59,6 +60,7 @@
     advice: SizeAdvice | null;
     combinedAdvice: SizeAdvice | null;
     source: Format;
+    hdr: boolean;
     tracks: AudioTrack[];
     count: number;
     encoder: Encoder | null;
@@ -260,6 +262,9 @@
               </button>
             {/if}
           </div>
+          {#if hdr}
+            <div class="size note">HDR becomes normal colour, so the clip looks right in any chat.</div>
+          {/if}
           {#if advice && targetMb > maxMb}
             <div class="size note">
               This clip will be about {showMb(maxMb)} MB at most. That is its size in the recording.
@@ -312,9 +317,7 @@
         </button>
       {/if}
       {#if mode === "shrink" && active}
-        {@const fps = chosenFormat?.fps ?? source.fps}
-        {@const height = chosenFormat?.height ?? source.height}
-        <span class="format muted">{height}p · {Math.round(fps)} fps</span>
+        <span class="format muted">{fmtFormat(chosenFormat ?? source)}</span>
       {/if}
       <span class="grow"></span>
       {#if job}

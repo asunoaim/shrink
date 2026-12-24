@@ -466,6 +466,60 @@ fn a_mix_of_loud_tracks_does_not_clip() {
     assert!((-6.0..-0.3).contains(&peak), "peak {peak} dB");
 }
 
+/// Value of one video stream field of `file`, as ffprobe prints it.
+fn stream_field(t: &Tools, file: &Path, field: &str) -> String {
+    let out = t.cmd(Tool::Ffprobe)
+        .args(["-v", "error", "-select_streams", "v:0", "-show_entries", &format!("stream={field}"), "-of", "csv=p=0"])
+        .arg(file).output().unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().trim_end_matches(',').to_string()
+}
+
+#[test]
+fn a_rotated_phone_video_keeps_its_shape() {
+    let t = common::tools();
+    let dir = common::out_dir();
+    let src = dir.path().join("phone.mp4");
+    let ok = t.cmd(Tool::Ffmpeg).args(["-v", "error", "-display_rotation:v:0", "90", "-i"]).arg(common::fixture_no_audio())
+        .args(["-c", "copy"]).arg(&src).status().unwrap();
+    assert!(ok.success());
+    let info = probe(&t, &src).unwrap();
+    assert_eq!((info.width, info.height, info.rotated), (360, 640, true));
+
+    let small = shrink_lib::engine::quality::Format { width: 180, height: 320, fps: 30.0 };
+    for (format, size) in [(None, (360, 640)), (Some(small), (180, 320))] {
+        let mode = Mode::Shrink { target_bytes: 300 * KIB, format };
+        let out = run_ok(&jobs_for(&src, dir.path(), &[(1.0, 4.0)], mode, &[], Encoder::X264)[0]);
+        let made = probe(&t, &out).unwrap();
+        assert_eq!((made.width, made.height, made.rotated), (size.0, size.1, false));
+    }
+}
+
+#[test]
+fn hdr_becomes_labelled_normal_colour() {
+    let t = common::tools();
+    for transfer in ["smpte2084", "arib-std-b67"] {
+        let dir = common::out_dir();
+        let src = dir.path().join("hdr.mp4");
+        let ok = t.cmd(Tool::Ffmpeg)
+            .args(["-v", "error", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30:duration=3", "-vf",
+                &format!("format=yuv420p10le,setparams=range=tv:color_trc={transfer}:color_primaries=bt2020:colorspace=bt2020nc"),
+                "-c:v", "libx264", "-preset", "ultrafast"])
+            .arg(&src).status().unwrap();
+        assert!(ok.success());
+        assert!(probe(&t, &src).unwrap().hdr, "{transfer}");
+        let small = shrink_lib::engine::quality::Format { width: 320, height: 180, fps: 30.0 };
+        for format in [None, Some(small)] {
+            let mode = Mode::Shrink { target_bytes: 300 * KIB, format };
+            let out = run_ok(&jobs_for(&src, dir.path(), &[(0.5, 2.5)], mode, &[], Encoder::X264)[0]);
+            assert_eq!(stream_field(&t, &out, "color_transfer"), "bt709");
+            assert_eq!(stream_field(&t, &out, "pix_fmt"), "yuv420p");
+            assert!(!probe(&t, &out).unwrap().hdr);
+        }
+        let copy = run_ok(&jobs_for(&src, dir.path(), &[(0.0, 2.0)], Mode::Original, &[], Encoder::X264)[0]);
+        assert!(probe(&t, &copy).unwrap().hdr, "a lossless copy stays HDR");
+    }
+}
+
 #[test]
 fn lost_picture_fails_but_a_recording_that_ends_on_a_still_picture_is_fine() {
     let t = common::tools();

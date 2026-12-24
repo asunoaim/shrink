@@ -39,6 +39,14 @@ pub struct ClipInfo {
     /// Pixel format reported by ffprobe (e.g. `yuv420p`, `yuv420p10le`).
     #[serde(default)]
     pub pix_fmt: String,
+    /// Stored sideways with a quarter turn on playback. `width` and `height` are as played.
+    #[serde(skip)]
+    pub rotated: bool,
+    /// Transfer curve of an HDR recording (`smpte2084` or `arib-std-b67`).
+    #[serde(skip)]
+    pub hdr_transfer: Option<String>,
+    /// For the screen: sharing in Shrink converts this to normal colour.
+    pub hdr: bool,
     pub audio_tracks: Vec<AudioTrack>,
     /// Keyframe times in seconds from the start of the clip, ascending.
     pub keyframes: Vec<f64>,
@@ -147,6 +155,21 @@ pub fn probe_quick(tools: &Tools, path: &Path) -> Result<ClipInfo> {
         })
         .collect();
 
+    // ffmpeg turns such frames upright before any filter sees them
+    let rotated = video["side_data_list"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find_map(|d| num(&d["rotation"]))
+        .is_some_and(|deg| (deg.abs() % 180.0 - 90.0).abs() < 1.0);
+    let (mut width, mut height) =
+        (video["width"].as_u64().unwrap_or(0) as u32, video["height"].as_u64().unwrap_or(0) as u32);
+    if rotated {
+        std::mem::swap(&mut width, &mut height);
+    }
+    let hdr_transfer =
+        video["color_transfer"].as_str().filter(|t| matches!(*t, "smpte2084" | "arib-std-b67")).map(String::from);
+
     Ok(ClipInfo {
         path: path.to_path_buf(),
         format_name: format["format_name"].as_str().unwrap_or_default().to_string(),
@@ -157,11 +180,14 @@ pub fn probe_quick(tools: &Tools, path: &Path) -> Result<ClipInfo> {
         duration,
         size_bytes,
         bitrate,
-        width: video["width"].as_u64().unwrap_or(0) as u32,
-        height: video["height"].as_u64().unwrap_or(0) as u32,
+        width,
+        height,
         fps,
         video_codec: video["codec_name"].as_str().unwrap_or_default().to_lowercase(),
         pix_fmt: video["pix_fmt"].as_str().unwrap_or_default().to_lowercase(),
+        rotated,
+        hdr: hdr_transfer.is_some(),
+        hdr_transfer,
         audio_tracks,
         keyframes: Vec::new(),
         start_time,
