@@ -81,7 +81,7 @@ fn thumbnail_strip_parallel(
                 let part = part_paths[i as usize].clone();
                 s.spawn(move || {
                     let filter = format!(
-                        "fps={per}/{chunk_dur:.6}:start_time=0,{HOLD_LAST},scale=-2:{height}:flags=fast_bilinear,tile={per}x1"
+                        "{HOLD_LAST},fps={per}/{chunk_dur:.6}:start_time=0,scale=-2:{height}:flags=fast_bilinear,tile={per}x1"
                     );
                     let out = tools
                         .cmd(Tool::Ffmpeg)
@@ -157,7 +157,7 @@ fn thumbnail_strip_single(tools: &Tools, info: &ClipInfo, out_img: &Path, count:
     // Without a named format, ffmpeg 9.0 refuses to write some recordings as JPEG.
     let format = if is_jpeg(out_img) { ",format=yuvj420p" } else { "" };
     let filter = format!(
-        "fps={count}/{:.6}:start_time=0,{HOLD_LAST},scale=-2:{height}:flags=fast_bilinear,tile={count}x1{format}",
+        "{HOLD_LAST},fps={count}/{:.6}:start_time=0,scale=-2:{height}:flags=fast_bilinear,tile={count}x1{format}",
         info.duration
     );
     let tmp_out = temp_sibling(out_img);
