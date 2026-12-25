@@ -138,10 +138,11 @@
   // export settings: every clip starts in Original; the size is remembered
   let mode: "original" | "shrink" = $state("original");
   let targetMb = $state(DEFAULT_SETTINGS.targetMb);
-  let chosenFormat: Format | null = $state(null);
+  let chosenFormat: Format | null = $state(null); // null: the engine picks one per file
   let selectedTracks: number[] = $state([]);
   let advice: SizeAdvice | null = $state(null);
   let combinedAdvice: SizeAdvice | null = $state(null);
+  let clipAdvice: SizeAdvice | null = $state(null);
   let adviceTicket = 0;
 
   // export run
@@ -366,30 +367,24 @@
     else say(`Highlight ${edge === "in" ? "starts" : "ends"} at ${at}.`);
   }
 
-  // size advice follows the longest section, the target and the audio choice (rAF-coalesced during drags)
+  // size advice for the longest section, the selected one and all of them joined (rAF-coalesced during drags)
   $effect(() => {
     const len = longest(sections);
     const hasAudio = selectedTracks.length > 0;
     const bytes = mbToBytes(targetMb);
     const ticket = ++adviceTicket;
     if (!info || len <= 0) {
-      combinedAdvice = null;
-      advice = null;
+      advice = clipAdvice = combinedAdvice = null;
       return;
     }
+    const own = active ? active.end - active.start : len;
     const total = sections.length > 1 ? sections.reduce((sum, s) => sum + (s.end - s.start), 0) : 0;
-    const raf = requestAnimationFrame(() => {
+    const raf = requestAnimationFrame(async () => {
       if (ticket !== adviceTicket) return;
-      if (total) {
-        sizeAdvice(total, bytes, hasAudio)
-          .then((a) => ticket === adviceTicket && (combinedAdvice = a))
-          .catch(() => ticket === adviceTicket && (combinedAdvice = null));
-      } else {
-        combinedAdvice = null;
-      }
-      sizeAdvice(len, bytes, hasAudio)
-        .then((a) => ticket === adviceTicket && (advice = a))
-        .catch(() => ticket === adviceTicket && (advice = null));
+      const ask = (seconds: number) => sizeAdvice(seconds, bytes, hasAudio).catch(() => null);
+      const forLongest = ask(len);
+      const answers = await Promise.all([forLongest, own === len ? forLongest : ask(own), total ? ask(total) : null]);
+      if (ticket === adviceTicket) [advice, clipAdvice, combinedAdvice] = answers;
     });
     return () => cancelAnimationFrame(raf);
   });
@@ -425,7 +420,7 @@
       view = v;
       const needsProactiveProxy = PROXY_CONTAINERS.has(v.info.containerExt.toLowerCase());
       src = needsProactiveProxy ? "" : fileUrl(v.info.path);
-      advice = null;
+      advice = clipAdvice = combinedAdvice = null;
       history = kept?.history ?? { undo: [], redo: [] };
       looping = false;
       sections = kept?.sections ?? [];
@@ -977,6 +972,7 @@
         onsize={(mb) => mb !== settings.targetMb && updateSettings({ ...settings, targetMb: mb })}
         {advice}
         {combinedAdvice}
+        {clipAdvice}
         {active}
         {job}
         {canCopyPreview}

@@ -29,7 +29,8 @@ pub struct Section {
 pub enum Mode {
     /// Lossless stream copy, starting at the keyframe at or before each section.
     Original,
-    /// Re-encode each section to at most `target_bytes`, optionally at a lower format.
+    /// Re-encode each section to at most `target_bytes`. Without a `format`, each file gets the
+    /// source format, or a lower one when the size is too tight for it.
     Shrink { target_bytes: u64, format: Option<Format> },
 }
 
@@ -187,6 +188,10 @@ fn plan_outputs(
                 Mode::Original => (actual_start(&info.keyframes, s.start), JobKind::Copy, info.container_ext.as_str()),
                 Mode::Shrink { target_bytes, format } => {
                     let duration = length;
+                    // from the size the user asked for, so it matches what the screen shows
+                    let scale = format
+                        .or_else(|| quality::auto_format(*target_bytes, duration, !audio.is_empty(), &source))
+                        .filter(|f| *f != source);
                     // never bigger than the section already is in original quality
                     let original = (info.size_bytes as f64 * duration / info.duration) as u64;
                     // ... unless the source is compressed so hard that its own share can't be encoded again
@@ -204,7 +209,7 @@ fn plan_outputs(
                         encoder,
                         video_bitrate,
                         target_bytes: Some(target_bytes),
-                        scale: format.filter(|f| *f != source),
+                        scale,
                         gop: None,
                         hw_decode: false,
                         fast_proxy: false,
@@ -787,6 +792,48 @@ mod tests {
             }
             k => panic!("{k:?}"),
         }
+    }
+
+    fn scales(i: &ClipInfo, r: &ExportRequest) -> Vec<Option<Format>> {
+        jobs(i, r)
+            .iter()
+            .map(|j| match &j.kind {
+                JobKind::Encode { scale, .. } => *scale,
+                k => panic!("{k:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_tight_size_lowers_only_the_clips_that_need_it() {
+        let hd120 = Format { width: 1280, height: 720, fps: 120.0 };
+        let r = req(&[(0.0, 3.0), (10.0, 25.0)], shrink(10), &[0]);
+        assert_eq!(scales(&info(1, "mp4"), &r), [None, Some(hd120)]);
+    }
+
+    #[test]
+    fn a_chosen_format_beats_the_automatic_one() {
+        let source = Format { width: 1920, height: 1080, fps: 120.0 };
+        let other = Format { width: 1280, height: 720, fps: 60.0 };
+        for (format, scale) in [(source, None), (other, Some(other))] {
+            let mode = Mode::Shrink { target_bytes: 10 * MIB, format: Some(format) };
+            assert_eq!(scales(&info(1, "mp4"), &req(&[(10.0, 28.0)], mode, &[0])), [scale]);
+        }
+    }
+
+    #[test]
+    fn combined_clips_are_lowered_for_their_total_length() {
+        let r = req(&[(0.0, 8.0), (20.0, 28.0)], shrink(10), &[0]);
+        assert_eq!(scales(&info(1, "mp4"), &r), [None, None]);
+        let j = plan_copy(&info(1, "mp4"), &r, Encoder::Nvenc, &|_| false).unwrap();
+        assert!(matches!(&j[0].kind, JobKind::Encode { scale: Some(f), .. } if f.height == 720), "{:?}", j[0].kind);
+    }
+
+    #[test]
+    fn a_roomy_size_keeps_a_heavily_compressed_source_as_it_is() {
+        let mut i = info(1, "mp4");
+        i.size_bytes = 10 * MIB; // far fewer bits per pixel than shrink would aim for
+        assert_eq!(scales(&i, &req(&[(0.0, 10.0)], shrink(50), &[0])), [None]);
     }
 
     #[test]
