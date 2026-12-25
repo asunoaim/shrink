@@ -168,8 +168,11 @@
   // Keep the selected clip in sight, and hint at rows below the edge.
   let list: HTMLElement | undefined = $state();
   let more = $state(false);
+  let scrollbar = $state(0);
   const measure = () => {
-    if (list) more = list.scrollHeight - list.scrollTop - list.clientHeight > 4;
+    if (!list) return;
+    more = list.scrollHeight - list.scrollTop - list.clientHeight > 4;
+    scrollbar = list.offsetWidth - list.clientWidth;
   };
   $effect(() => {
     void [rows, joined, phase, limit];
@@ -257,7 +260,7 @@
   {/if}
 
   {#if rows.length}
-    <ul class="list" class:more class:fused={joined} class:lone={rows.length === 1} class:tens={rows.length > 9} bind:this={list} onscroll={measure}>
+    <ul class="list" class:more class:fused={joined} class:lone={rows.length === 1} class:tens={rows.length > 9} style:--scrollbar={`${scrollbar}px`} bind:this={list} onscroll={measure}>
       {#each rows as row (row.id)}
         {@const on = row.id === activeId}
         <li class="clip {colour(row.number)}" class:on data-row={row.id}>
@@ -502,6 +505,8 @@
     mask: linear-gradient(black calc(100% - 26px), transparent); /* geometry */
   }
   .clip {
+    /* the scrollbar sits in the padding, so it takes nothing from the text */
+    --pad-end: max(2px, calc(var(--s3) - var(--scrollbar, 0px))); /* geometry */
     --pic-w: 88px; /* geometry */
     --pic-h: 50px; /* geometry */
     display: grid;
@@ -509,6 +514,7 @@
     align-items: center;
     column-gap: var(--s2);
     padding: 9px var(--s3); /* geometry */
+    padding-right: var(--pad-end);
   }
   .clip:hover {
     background: var(--tint);
@@ -773,7 +779,7 @@
     .clip {
       --pic-w: 70px; /* geometry */
       --pic-h: 42px; /* geometry */
-      padding: 7px var(--s3); /* geometry */
+      padding-block: 7px; /* geometry */
     }
     .copy {
       min-width: 78px; /* geometry */
@@ -784,7 +790,7 @@
       --pic-w: 52px; /* geometry */
       --pic-h: 34px; /* geometry */
       column-gap: 6px; /* geometry */
-      padding: 5px var(--s3); /* geometry */
+      padding-block: 5px; /* geometry */
     }
     .switch {
       margin: var(--s2) var(--s3) var(--s1);
