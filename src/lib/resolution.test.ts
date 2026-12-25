@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Format, SizeAdvice } from "./api";
-import { choices, current } from "./resolution";
+import { automatic, choices, current } from "./resolution";
 
 const qhd: Format = { width: 2560, height: 1440, fps: 120 };
 const hd120: Format = { width: 1280, height: 720, fps: 120 };
@@ -15,6 +15,14 @@ const tight: SizeAdvice = {
   ],
 };
 
+describe("automatic", () => {
+  it("lowers only the clips that need it", () => {
+    expect(automatic(tight, qhd)).toEqual(hd60);
+    expect(automatic(roomy, qhd)).toEqual(qhd);
+    expect(automatic(null, qhd)).toEqual(qhd);
+  });
+});
+
 describe("choices", () => {
   it("offers nothing to change when the size is roomy", () => {
     expect(choices(roomy, qhd, null)).toEqual([{ value: null, format: qhd, verdict: "clean" }]);
@@ -23,10 +31,23 @@ describe("choices", () => {
 
   it("lowers a tight clip by itself and keeps the recording's format one choice away", () => {
     const list = choices(tight, qhd, null);
-    expect(list.map((c) => c.value)).toEqual([null, qhd, hd120]);
+    expect(list.map((c) => c.value)).toEqual([null, qhd, { width: 1920, height: 1080, fps: 120 }, hd120]);
+    expect(list.map((c) => c.verdict)).toEqual(["clean", "blocky", "blocky", "blocky"]);
     expect(current(list, null)).toEqual({ value: null, format: hd60, verdict: "clean" });
     expect(current(list, qhd)).toEqual({ value: qhd, format: qhd, verdict: "blocky" });
     expect(current(list, hd120).verdict).toBe("blocky");
+  });
+
+  it("offers familiar sizes in the shape of a vertical recording", () => {
+    const tall = { width: 1440, height: 2560, fps: 60 };
+    const auto = { width: 1080, height: 1920, fps: 60 };
+    const advice = { ...tight, suggestions: [{ format: auto, bpp: 0.05, clean: true, suggested: true }] };
+    expect(choices(advice, tall, null).map((c) => [c.value, c.verdict])).toEqual([
+      [null, "clean"],
+      [tall, "blocky"],
+      [auto, "clean"],
+      [{ width: 720, height: 1280, fps: 60 }, "clean"],
+    ]);
   });
 
   it("calls a clean but small picture soft", () => {

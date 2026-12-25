@@ -76,8 +76,9 @@ export const clipThumbs = (path: string) => invoke<string>("clip_thumbs", { path
 export const openClip = (path: string) => invoke<ClipView>("open_clip", { path });
 export const sizeAdvice = (longest: number, targetBytes: number, hasAudio: boolean) =>
   invoke<SizeAdvice>("size_advice", { longest, targetBytes, hasAudio });
-export const startExport = (request: ExportRequest, copyToClipboard: boolean) =>
-  invoke<unknown[]>("start_export", { request, copyToClipboard });
+/** With `joined`, all sections become one file that counts as clip 1. */
+export const startExport = (request: ExportRequest, copyToClipboard: boolean, joined: boolean) =>
+  invoke<unknown[]>("start_export", { request, copyToClipboard, joined });
 export const cancelExport = () => invoke<void>("cancel_export");
 export const makeProxy = (forceTranscode?: boolean) => invoke<string>("make_proxy", { forceTranscode });
 export const initialFile = () => invoke<string | null>("initial_file");

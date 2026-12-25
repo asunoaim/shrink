@@ -1,7 +1,8 @@
 b77cbea2a575212edf35bec6edaf28a7275f6103 assets/icon.png
 6ff04a1a91360716e32983db6c46f105b3c1f9d2 docs/identity/rally.webp
 522f8948849364a3bfdd3c8e10899e18f06be835 docs/identity/shrink.png
-f95637586afe98994cb2dff1728d2837f494f891 docs/screenshot.png
+58be47a0a66673ba7898083460c00579ed511de2 docs/screenshot.png
+44c5e82e77bfcc2412b19b4c06a0a2b52cafc211 docs/screenshot.png
 6041de42efd2e4d0feff7a16f0ee83e79501c809 src-tauri/icons/128x128.png
 073cb5881792021c0850cbaab592f35844f26b1e src-tauri/icons/128x128@2x.png
 a854327208e6c930fe1262ae4997a4fcd91b4dad src-tauri/icons/32x32.png

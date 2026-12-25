@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bytesToMb, fmtExact, fmtMb, fmtTime, mbToBytes, fmtClock, fmtFormat } from "./format";
+import { bytesToMb, fmtExact, fmtMb, fmtTime, mbToBytes, fmtClock, fmtFormat, fmtLeft, fmtLength } from "./format";
 
 describe("fmtTime", () => {
   it("shows minutes, seconds and tenths", () => {
@@ -20,6 +20,7 @@ describe("sizes", () => {
   it("formats with one decimal under 100 MB", () => {
     expect(fmtMb(mbToBytes(24.14))).toBe("24.1 MB");
     expect(fmtMb(mbToBytes(243))).toBe("243 MB");
+    expect(fmtMb(mbToBytes(31948))).toBe("31.2 GB");
   });
 });
 
@@ -34,9 +35,9 @@ describe("fmtExact", () => {
 
 describe("fmtFormat", () => {
   it("always writes fps", () => {
-    expect(fmtFormat({ width: 1920, height: 1080, fps: 119.88 })).toBe("1080p · 120 fps");
-    expect(fmtFormat({ width: 1280, height: 720, fps: 60 })).toBe("720p · 60 fps");
-    expect(fmtFormat({ width: 720, height: 1280, fps: 60 })).toBe("720p · 60 fps");
+    expect(fmtFormat({ width: 1920, height: 1080, fps: 119.88 })).toBe("1080p, 120 fps");
+    expect(fmtFormat({ width: 1280, height: 720, fps: 60 })).toBe("720p, 60 fps");
+    expect(fmtFormat({ width: 720, height: 1280, fps: 60 })).toBe("720p, 60 fps");
   });
 });
 
@@ -48,5 +49,19 @@ describe("fmtClock", () => {
   });
   it("keeps tenths otherwise", () => {
     expect(fmtClock(39.5)).toBe("0:39.5");
+  });
+});
+
+describe("lengths", () => {
+  it("switches to minutes at one minute", () => {
+    expect(fmtLength(11.84)).toBe("11.8 s");
+    expect(fmtLength(59.94)).toBe("59.9 s");
+    expect(fmtLength(59.96)).toBe("1:00");
+    expect(fmtLength(134.6)).toBe("2:15");
+  });
+  it("counts down without reaching zero", () => {
+    expect(fmtLeft(0.2)).toBe("1 s left");
+    expect(fmtLeft(6.3)).toBe("7 s left");
+    expect(fmtLeft(125)).toBe("2:05 left");
   });
 });

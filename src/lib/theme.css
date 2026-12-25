@@ -7,30 +7,47 @@
 :root {
   /* color */
   --bg: #111417;
-  --panel: #191f24;
-  --panel-2: #242b30;
-  --line: #354049;
+  --panel: #171c20; /* sidebar, dialogs, start screen */
+  --panel-2: #222a30; /* the selected row */
+  --track: #191f24; /* behind the sound on the timeline */
+  --line: #2a3238;
   --text: #f1f5f7;
   --muted: #9daab3;
-  --muted-hi: #bbc6ce; /* labels on --panel-2: 5.3:1 */
-  --accent: #82e6cf;
-  --accent-soft: rgba(130, 230, 207, 0.16);
-  --accent-strong: rgba(130, 230, 207, 0.3);
-  --on-accent: #111417; /* 4.8:1 on --accent */
+  --muted-hi: #c3cdd4;
+  --key: #262e34; /* everything you can press */
+  --key-hi: #303a41;
+  --field: #0d1013; /* everything you can type in */
+  --field-line: #39444c;
+  --accent: #82e6cf; /* only Copy, progress and the size slider */
+  --accent-hi: #9beedb;
+  --on-accent: #0e1a17;
+  --accent-shade: rgba(0, 0, 0, 0.17);
   --warn: #f2b640;
-  --warn-soft: rgba(242, 182, 64, 0.12);
-  --warn-ring: rgba(242, 182, 64, 0.45);
-  --on-warn: #111417;
-  --ok: #8fc98a;
   --stage: #111417; /* behind the video */
-  --scrim: rgba(17, 20, 23, 0.7);
-  --hud-bg: rgba(0, 0, 0, 0.5);
-  --hud-bg-hover: rgba(0, 0, 0, 0.7);
-  --hud-text: #ffffff;
+  --scrim: rgba(17, 20, 23, 0.8);
+  --hud-bg: rgba(14, 18, 21, 0.78);
   --tint: rgba(241, 245, 247, 0.04);
   --ghost-line: rgba(241, 245, 247, 0.35);
   --knob-halo: rgba(241, 245, 247, 0.2);
-  --shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+  --shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
+  --shadow-menu: 0 8px 24px rgba(0, 0, 0, 0.55), 0 0 0 1px var(--field-line);
+  --raised: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 1px 0 rgba(0, 0, 0, 0.45);
+  --raised-accent: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 1px 0 rgba(0, 0, 0, 0.45);
+
+  /* clips, in order; the seventh starts over */
+  --clip-1: #86b4ff;
+  --clip-2: #ff907c;
+  --clip-3: #f0c552;
+  --clip-4: #c7a4ff;
+  --clip-5: #f49ac8;
+  --clip-6: #a9d071;
+  --on-clip: #14181b;
+  --film-hole: #161b1f;
+  --film-holes: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='11' height='4'%3E%3Crect x='3.25' width='4.5' height='4' rx='1.3'/%3E%3C/svg%3E");
+
+  /* layout, smaller in smaller windows */
+  --rail-w: 288px;
+  --track-h: 92px;
 
   /* spacing */
   --s1: 4px;
@@ -54,9 +71,9 @@
   --font-logo: "Sora", var(--font);
 
   /* shape */
-  --r-sm: 6px;
-  --r-md: 10px;
-  --r-pill: 999px;
+  --r-xs: 3px;
+  --r-sm: 5px;
+  --r-md: 8px;
 
   color-scheme: dark;
 }
@@ -71,6 +88,8 @@ html, body {
   font-family: var(--font);
   font-size: var(--t-md);
   -webkit-font-smoothing: antialiased;
+  font-weight: var(--w-medium);
+  font-variant-numeric: tabular-nums;
   user-select: none;
   overflow: hidden;
 }
@@ -83,31 +102,119 @@ button {
 
 :focus { outline: none; }
 :focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--text);
+  border-radius: var(--r-sm);
   outline-offset: 2px;
 }
 
+/* What you can press is a raised, filled key. Everything else has no box. */
 .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  flex: none;
+  height: 30px;
+  padding: 0 11px;
   border: none;
-  font-weight: var(--w-bold);
-  padding: var(--s2) var(--s4);
   border-radius: var(--r-sm);
-  background: var(--accent);
-  color: var(--on-accent);
-  white-space: nowrap;
-
-}
-.btn:hover { filter: brightness(1.08); }
-
-.btn:disabled { opacity: 0.45; cursor: default; filter: none; }
-.btn.ghost {
-  background: transparent;
-  border: 1px solid var(--line);
+  background: var(--key);
+  box-shadow: var(--raised);
   color: var(--text);
   font-weight: var(--w-medium);
+  white-space: nowrap;
 }
-.btn.ghost:hover { background: var(--panel-2); }
-.btn.small { padding: var(--s1) var(--s3); font-size: var(--t-sm); }
+.btn:hover { background: var(--key-hi); }
+.btn:active { transform: translateY(1px); box-shadow: none; }
+.btn:disabled { opacity: 0.45; cursor: default; transform: none; }
+.btn[aria-pressed="true"] { background: var(--text); color: var(--bg); font-weight: var(--w-bold); }
+.btn.sq { width: 30px; padding: 0; }
+.btn.go {
+  position: relative;
+  overflow: hidden;
+  background: var(--accent);
+  box-shadow: var(--raised-accent);
+  color: var(--on-accent);
+  font-weight: var(--w-bold);
+}
+.btn.go:hover { background: var(--accent-hi); }
+.btn svg { flex: none; }
+
+/* Playback and timeline icons stay bare, like in any player. */
+.bare {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: none;
+  border-radius: var(--r-sm);
+  background: none;
+  color: var(--muted-hi);
+}
+.bare:hover:enabled { background: var(--key); color: var(--text); }
+.bare:disabled { opacity: 0.4; cursor: default; }
+
+/* Lists that open from a key or a field. They flip up when there is no room below. */
+.menu {
+  position: fixed;
+  inset: auto;
+  top: calc(anchor(bottom) + 4px);
+  right: anchor(right);
+  position-try-fallbacks: flip-block;
+  margin: 0;
+  padding: 4px;
+  border: none;
+  border-radius: 6px;
+  background: var(--key);
+  color: var(--text);
+  box-shadow: var(--shadow-menu);
+}
+.menu button {
+  display: block;
+  width: 100%;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 4px;
+  background: none;
+  text-align: left;
+  line-height: 1.25;
+}
+.menu button:hover,
+.menu button:focus-visible { background: var(--key-hi); }
+.menu [aria-checked="true"] { font-weight: var(--w-bold); }
+.menu small {
+  display: block;
+  color: var(--muted);
+  font-size: var(--t-xs);
+  font-weight: var(--w-medium);
+}
+.menu .warn { color: var(--warn); }
+
+.k1 { --cl: var(--clip-1); }
+.k2 { --cl: var(--clip-2); }
+.k3 { --cl: var(--clip-3); }
+.k4 { --cl: var(--clip-4); }
+.k5 { --cl: var(--clip-5); }
+.k6 { --cl: var(--clip-6); }
+
+dialog {
+  padding: 0;
+  border: none;
+  border-radius: var(--r-md);
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: var(--shadow-menu);
+}
+dialog::backdrop { background: var(--scrim); }
+
+@media (max-width: 1040px) {
+  :root { --rail-w: 264px; --track-h: 76px; }
+}
+@media (max-width: 880px), (max-height: 640px) {
+  :root { --rail-w: 244px; --track-h: 64px; }
+}
 
 .muted { color: var(--muted); }
 

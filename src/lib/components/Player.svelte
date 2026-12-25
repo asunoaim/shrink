@@ -11,7 +11,8 @@
   }: {
     src: string;
     loop?: { start: number; end: number };
-    comparison: { src: string; start: number; end: number } | null;
+    /** `offset` is where this clip begins inside the compared file. */
+    comparison: { src: string; start: number; end: number; offset: number; before: string; after: string } | null;
     oncompareerror: () => void;
     duration: number;
     currentTime?: number;
@@ -26,7 +27,7 @@
 
   function sync() {
     if (!comparison || !output || !video || !output.readyState) return;
-    const t = video.currentTime - comparison.start;
+    const t = video.currentTime - comparison.start + comparison.offset;
     const delta = Math.abs(output.currentTime - t);
     if (!output.seeking && delta > (video.paused ? 0.001 : 0.08)) output.currentTime = Math.max(0, t);
     if (video.paused) output.pause();
@@ -160,8 +161,8 @@
       style:clip-path={`inset(0 0 0 ${divider}%)`}
     ></video>
     <div class="divider" style:left={divider + "%"}></div>
-    <span class="original">Source</span><span class="result">Compressed</span>
-    <input type="range" min="0" max="100" bind:value={divider} aria-label="Source visible on the left, percent" />
+    <span class="original">{comparison.before}</span><span class="result">{comparison.after}</span>
+    <input type="range" min="0" max="100" bind:value={divider} aria-label="Original visible on the left, percent" />
   {/if}
 </div>
 
@@ -170,7 +171,7 @@
     position: relative;
     flex: 1;
     min-height: 0; /* geometry */
-    border-radius: var(--r-md);
+    border-radius: var(--r-xs);
     overflow: hidden;
     background: var(--stage);
   }
@@ -192,33 +193,35 @@
     opacity: 0;
   }
   .stage:has(:focus-visible) {
-    outline: 2px solid var(--accent);
+    outline: 2px solid var(--text);
   }
   .divider {
     position: absolute;
     inset-block: 0;
     width: 2px;
+    margin-left: -1px;
     background: var(--text);
+    box-shadow: var(--shadow);
   }
   .divider::before {
-    content: "‹ ›";
+    content: "";
     position: absolute;
+    left: -4px; /* geometry */
     top: 50%;
-    transform: translate(-50%, -50%);
-    white-space: nowrap;
-    border-radius: var(--r-pill);
+    width: 10px; /* geometry */
+    height: 36px; /* geometry */
+    margin-top: -18px; /* geometry */
+    border-radius: var(--s1);
     background: var(--text);
-    color: var(--bg);
-    padding: var(--s2);
-    font-weight: var(--w-bold);
   }
   span {
     position: absolute;
     top: var(--s3);
-    background: var(--hud-bg-hover);
-    color: var(--hud-text);
     padding: var(--s1) var(--s2);
-    border-radius: var(--r-sm);
+    border-radius: var(--s1);
+    background: var(--hud-bg);
+    font-size: var(--t-sm);
+    font-weight: var(--w-bold);
   }
   .original {
     left: var(--s3);
