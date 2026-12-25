@@ -58,13 +58,13 @@
       <span>Downloading {percent}%</span>
     {:else if status === "ready"}
       <span>Update ready</span>
-      <button onclick={install} disabled={busy} title={busy ? "Finish the export first" : ""}>Restart</button>
+      <button class="btn" onclick={install} disabled={busy} title={busy ? "Finish saving first" : ""}>Restart</button>
     {:else if status === "failed"}
       <span>Update failed.</span>
-      <button onclick={download}>Retry</button>
+      <button class="btn" onclick={download}>Retry</button>
     {:else}
       <span>Version {update.version} is out</span>
-      <button onclick={download}>Update</button>
+      <button class="btn" onclick={download}>Update</button>
     {/if}
   </div>
 {/if}
@@ -74,24 +74,8 @@
     display: flex;
     align-items: center;
     gap: var(--s2);
-    font-size: var(--t-sm);
-    padding: var(--s1) var(--s1) var(--s1) var(--s3);
-    border-radius: var(--r-pill);
-    background: var(--accent-soft);
-    border: 1px solid var(--accent);
+    margin-right: var(--s1);
+    color: var(--muted-hi);
     white-space: nowrap;
-  }
-  button {
-    border: none;
-    border-radius: var(--r-pill);
-    padding: var(--s1) var(--s3);
-    font-weight: var(--w-bold);
-    font-size: var(--t-sm);
-    background: var(--accent);
-    color: var(--on-accent);
-  }
-  button:disabled {
-    opacity: 0.5;
-    cursor: default;
   }
 </style>

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import { waveformPart } from "$lib/api";
-  import { fmtClock, fmtExact, fmtTime } from "$lib/format";
+  import { fmtExact, fmtTime } from "$lib/format";
   import { addSection, moveSection, numbered, resizeSection, type Edge, type Section } from "$lib/sections";
   import { actualStart, wheelNotches, wheelSeconds } from "$lib/slider";
   import { follow, fullView, inView, isZoomed, pan, tickTimes, zoomAt, type View } from "$lib/zoom";
@@ -14,6 +14,7 @@
     onseek,
     onscrub,
     activeId,
+    joined,
     peaks,
     hasSound,
     showWave,
@@ -39,6 +40,8 @@
     onseek: (t: number) => void;
     onscrub?: (t: number) => void;
     activeId?: number;
+    /** All clips become one video, so all of them light up. */
+    joined: boolean;
     peaks: number[];
     hasSound: boolean;
     showWave: boolean;
@@ -153,6 +156,25 @@
     }
   }
   const list = $derived(numbered(sections));
+  const colour = (n: number) => `k${((n - 1) % 6) + 1}`;
+  const lit = (id: number) => joined || activeId === id;
+
+  /** Too narrow for film holes, or too narrow for anything but a coloured mark. */
+  const NARROW = 26;
+  const TINY = 14;
+  const px = (seconds: number) => (seconds / view.span) * trackWidth;
+  const size = (s: Section) => (px(s.end - s.start) < TINY ? "tiny" : px(s.end - s.start) < NARROW ? "narrow" : "");
+  /** With the playhead on the edge of a clip, the edge is easier to grab than the line. */
+  const onEdge = $derived(
+    !locked && list.some((s) => Math.min(Math.abs(px(s.start - currentTime)), Math.abs(px(s.end - currentTime))) < 24),
+  );
+  /** The number of a tiny clip stands beside it, unless the next clip is in the way. */
+  function numberSide(i: number): "in" | "right" | "left" | "none" {
+    if (size(list[i]) !== "tiny") return "in";
+    const next = list[i + 1];
+    if (!next || px(next.start - list[i].end) >= 20) return "right";
+    return activeId === list[i].id ? "left" : "none";
+  }
   /** All highlights together are one Tab stop. Q and E move between them. */
   let focused: number | null = $state(null);
   const tabStop = $derived(focused ?? activeId ?? list[0]?.id);
@@ -198,24 +220,50 @@
     ctx.clearRect(0, 0, cssW, cssH);
 
     const style = getComputedStyle(canvas);
-    const color = style.color || style.getPropertyValue("--muted").trim();
-    const padTop = 16;
-    const padBottom = 4;
-    const innerH = Math.max(4, cssH - padTop - padBottom);
+    const plain = style.color;
+    const colours = Array.from({ length: 6 }, (_, i) => style.getPropertyValue(`--clip-${i + 1}`).trim());
+    // between the film edges, and clear of the number in a low track
+    const low = cssH < 70;
+    const top = cssH * (low ? 0.4 : 0.33);
+    const innerH = cssH * (low ? 0.44 : 0.54);
     const n = peaks.length;
     const slot = ((span / n) * cssW) / view.span;
-    const barW = Math.max(1, slot - (slot < 2 ? 0 : 1));
+    // a few samples share one bar, so the bars stay apart when the whole recording is in view
+    const group = Math.max(1, Math.ceil(3 / slot));
+    const pitch = slot * group;
+    const barW = Math.max(1, Math.min(pitch - 1, pitch * 0.68, 5));
     const first = Math.max(0, Math.floor(((view.start - start) / span) * n));
     const last = Math.min(n, Math.ceil(((view.start + view.span - start) / span) * n));
+    const clips = list.map((s) => ({
+      from: ((s.start - view.start) / view.span) * cssW,
+      to: ((s.end - view.start) / view.span) * cssW,
+      colour: colours[(s.number - 1) % 6],
+      lit: lit(s.id),
+      // room for the handles
+      gap: px(s.end - s.start) < NARROW ? 0 : activeId === s.id || px(s.end - s.start) > 60 ? 11 : 5,
+    }));
 
-    ctx.fillStyle = color;
-    for (let i = first; i < last; i++) {
-      const ratio = Math.max(0.04, Math.sqrt(peaks[i] / peakMax));
-      const h = innerH * ratio;
+    for (let i = first - (first % group); i < last; i += group) {
       const x = i * slot - ((view.start - start) / view.span) * cssW;
-      const y = padTop + (innerH - h) / 2;
-      ctx.fillRect(x, y, barW, h);
+      const mid = x + barW / 2;
+      let clip;
+      let hidden = false;
+      for (const c of clips) {
+        if (mid < c.from || mid > c.to) continue;
+        if (!clip || c.lit) clip = c;
+        if (mid - c.from < c.gap || c.to - mid < c.gap) hidden = true;
+      }
+      if (hidden) continue;
+      let peak = 0;
+      for (let k = i; k < Math.min(n, i + group); k++) peak = Math.max(peak, peaks[k]);
+      const h = Math.max(2, innerH * Math.sqrt(peak / peakMax));
+      ctx.fillStyle = clip ? clip.colour : plain;
+      ctx.globalAlpha = clip && !clip.lit ? 0.78 : 1;
+      ctx.beginPath();
+      ctx.roundRect(x, top + (innerH - h) / 2, barW, h, barW / 2);
+      ctx.fill();
     }
+    ctx.globalAlpha = 1;
   });
 
   function scheduleScrub(t: number) {
@@ -246,7 +294,7 @@
     return view.start + across * view.span;
   }
 
-  // Dragging past the edge of a zoomed timeline keeps moving it, so a highlight can outgrow the view.
+  // Dragging past the edge of a zoomed timeline keeps moving it, so a clip can outgrow the view.
   let edgeRaf = 0;
   let pointerX = 0;
   function edgePan() {
@@ -411,16 +459,7 @@
       >
     {/each}
   </div>
-  {#if zoomed}
-    <div class="overview" role="presentation" title="Drag to move along the recording" onpointerdown={onOverviewDown}>
-      {#each sections as s (s.id)}
-        <i class="mark" style:left={ofAll(s.start)} style:width={ofAll(s.end - s.start)}></i>
-      {/each}
-      <i class="window" style:left={ofAll(view.start)} style:width={ofAll(view.span)}></i>
-    </div>
-  {/if}
-
-  <div class="track" bind:this={track} role="group" aria-label="Highlights" onpointerdown={onTrackDown}>
+  <div class="track" bind:this={track} role="group" aria-label="Clips" onpointerdown={onTrackDown}>
     {#if showWave && wave.peaks.length}
       <canvas class="wave" bind:this={waveCanvas} aria-hidden="true"></canvas>
     {:else if zoomed && thumbs}
@@ -437,28 +476,28 @@
       <div class="strip" style:background-image={thumbs ? `url("${thumbs}")` : "none"}></div>
     {/if}
 
-    {#each list as s (s.id)}
+    {#each list as s, i (s.id)}
       {@const real = showActualStart ? actualStart(keyframes, s.start) : s.start}
-      {#if showActualStart && s.start - real > 0.05}
+      {@const side = numberSide(i)}
+      {#if showActualStart && s.start - real > 0.05 && !size(s)}
         <div
-          class="lead"
+          class="lead {colour(s.number)}"
           style:left={pct(real)}
-          style:width={width(s.start - real)}
-          title="Lossless cuts start at the closest point before your mark"
-        >
-          <span class="lead-label">starts {fmtClock(real)}</span>
-        </div>
+          style:width={`calc(${width(s.start - real)} + 7px)`}
+          title={`Original quality starts here, ${(s.start - real).toFixed(1)} s before your mark`}
+        ></div>
       {/if}
       <div
-        class="section"
+        class="section {colour(s.number)} {size(s)}"
         class:selected={activeId === s.id}
+        class:lit={lit(s.id)}
         style:left={pct(s.start)}
         style:width={width(s.end - s.start)}
         role="button"
         tabindex={tabStop === s.id ? 0 : -1}
         data-highlight={s.id}
         aria-pressed={activeId === s.id}
-        aria-label={`Highlight ${s.number}, ${fmtTime(s.start)} to ${fmtTime(s.end)}`}
+        aria-label={`Clip ${s.number}, ${fmtTime(s.start)} to ${fmtTime(s.end)}`}
         aria-describedby="highlight-keys"
         onfocus={() => {
           focused = s.id;
@@ -469,19 +508,25 @@
         onkeydown={(e) => e.key === "Enter" && onpick(s)}
         onpointerdown={(e) => onSectionDown(e, s)}
       >
-        <i
-          class="badge"
-          style:left={`calc(${(Math.max(0, view.start - s.start) / (s.end - s.start)) * 100}% + 6px)`}>{s.number}</i
-        >
-        <span class="edge start" role="presentation" onpointerdown={(e) => onEdgeDown(e, s, "start")}></span>
-        <span class="edge end" role="presentation" onpointerdown={(e) => onEdgeDown(e, s, "end")}></span>
+        {#if side !== "none"}
+          <b
+            class="number {side}"
+            style:left={side === "in" ? `calc(${(Math.max(0, view.start - s.start) / (s.end - s.start)) * 100}% + 9px)` : undefined}
+            >{s.number}</b
+          >
+        {/if}
+        {#if !locked}
+          <span class="edge start" role="presentation" onpointerdown={(e) => onEdgeDown(e, s, "start")}></span>
+          <span class="edge end" role="presentation" onpointerdown={(e) => onEdgeDown(e, s, "end")}></span>
+        {/if}
       </div>
     {/each}
 
     {#if drag?.kind === "draw" && drag.moved}
+      {@const from = Math.min(drag.from, drag.to)}
       <div
-        class="section drawing"
-        style:left={pct(Math.min(drag.from, drag.to))}
+        class="section drawing lit {colour(list.filter((s) => s.start < from).length + 1)}"
+        style:left={pct(from)}
         style:width={width(Math.abs(drag.to - drag.from))}
       ></div>
     {/if}
@@ -491,7 +536,16 @@
     {/if}
   </div>
 
-  <span id="highlight-keys" hidden>Q and E go to the previous or next highlight. Enter selects this one, Delete removes it.</span>
+  {#if zoomed}
+    <div class="overview" role="presentation" title="Drag to move along the recording" onpointerdown={onOverviewDown}>
+      {#each list as s (s.id)}
+        <i class="mark {colour(s.number)}" style:left={ofAll(s.start)} style:width={ofAll(s.end - s.start)}></i>
+      {/each}
+      <i class="window" style:left={ofAll(view.start)} style:width={ofAll(view.span)}></i>
+    </div>
+  {/if}
+
+  <span id="highlight-keys" hidden>Q and E go to the previous or next clip. Enter selects this one, Delete removes it.</span>
 
   {#if hover !== null && !drag}
     <div class="ghost" style:left={pct(hover)}><span>{view.span < 30 ? fmtExact(hover) : fmtTime(hover)}</span></div>
@@ -500,6 +554,7 @@
   <div class="playhead" class:away={!inView(view, currentTime)} style:left={inView(view, currentTime) ? pct(currentTime) : 0}>
     <span
       class="grab"
+      class:short={onEdge}
       role="slider"
       tabindex="0"
       aria-label="Playhead"
@@ -515,7 +570,8 @@
 <style>
   .timeline {
     position: relative;
-    margin: 0 var(--s1) var(--s4);
+    margin: 0 var(--s4);
+    height: calc(var(--track-h) + 46px); /* geometry */
   }
   .ruler {
     position: relative;
@@ -545,53 +601,49 @@
   .tick.first {
     transform: none;
   }
-  .zoomed .tick {
-    top: 9px; /* geometry */
-  }
+  /* where the zoomed part sits in the whole recording */
   .overview {
     position: absolute;
-    top: 0;
+    top: calc(26px + var(--track-h)); /* geometry */
     left: 0;
     right: 0;
-    height: 9px; /* geometry */
+    height: 18px; /* geometry */
     cursor: grab;
   }
   .overview::before,
   .overview i {
     content: "";
     position: absolute;
-    top: 2px; /* geometry */
-    height: 5px; /* geometry */
-    border-radius: var(--r-pill);
+    top: 7px; /* geometry */
+    height: 6px; /* geometry */
+    border-radius: 3px; /* geometry */
   }
   .overview::before {
     inset-inline: 0;
     background: var(--panel-2);
   }
   .overview .mark {
-    min-width: 2px; /* geometry */
-    background: var(--accent);
+    min-width: 3px; /* geometry */
+    background: var(--cl);
   }
   .overview .window {
-    top: 0;
-    height: 9px; /* geometry */
-    min-width: 12px; /* geometry */
-    border: 1px solid var(--text);
-    background: var(--tint);
+    top: 5px; /* geometry */
+    height: 10px; /* geometry */
+    min-width: 14px; /* geometry */
+    border-radius: var(--s1);
+    box-shadow: 0 0 0 1.5px var(--text); /* geometry */
   }
   .track {
     position: relative;
-    height: 58px; /* geometry */
+    isolation: isolate;
+    height: var(--track-h);
+    border-radius: var(--r-sm);
+    background: var(--track);
     cursor: crosshair;
   }
-  /* the 6 px keeps edge handles and the start label usable */
+  /* the 6 px keeps the edges of clips usable */
   .zoomed .track {
     clip-path: inset(-30px -6px); /* geometry */
-  }
-  .track:has(.wave) {
-    isolation: isolate;
-    background: var(--panel);
-    border-radius: var(--r-sm);
   }
   .wave {
     position: absolute;
@@ -604,11 +656,10 @@
   }
   .strip {
     position: absolute;
-    inset: 6px 0; /* geometry */
-    border-radius: var(--r-md);
-    background-color: var(--panel-2);
+    inset: 8px 0; /* geometry */
+    z-index: -2;
     background-size: 100% 100%;
-    opacity: 0.55;
+    opacity: 0.6;
   }
   .tiles {
     display: flex;
@@ -617,100 +668,165 @@
   .tiles i {
     flex: 1;
   }
+  /*
+   * A soft piece of film: thin coloured edges with small holes, open at the sides.
+   * The selected clip is lit from behind, so its holes and sound glow. No outline.
+   */
   .section {
+    --edge: color-mix(in srgb, var(--cl) 24%, var(--track));
+    --inside: color-mix(in srgb, var(--cl) 5%, transparent);
+    --hole: var(--film-hole);
     position: absolute;
-    top: 2px; /* geometry */
-    bottom: 2px; /* geometry */
-    border-radius: var(--r-md);
-    border: 1px solid var(--muted-hi);
-    background: var(--tint);
-    cursor: grab;
+    top: 0;
+    bottom: 0;
     min-width: 6px; /* geometry */
+    border-radius: 7px; /* geometry */
+    cursor: grab;
   }
-  .section.selected {
-    background: var(--accent-strong);
-    border: 2px solid var(--accent);
-    border-inline-width: var(--r-sm);
+  .section.lit {
+    --edge: color-mix(in srgb, var(--cl) 30%, var(--track));
+    --inside: color-mix(in srgb, var(--cl) 21%, transparent);
+    --hole: color-mix(in srgb, var(--cl) 88%, white);
   }
-  /* Only the tint goes behind the bars. Keep borders and handles in front. */
-  .wave ~ .section {
-    background: none;
-  }
-  .wave ~ .section::before {
+  /* behind the sound, which is drawn in the clip's colour */
+  .section::before,
+  .section::after {
     content: "";
     position: absolute;
-    inset: 0;
     z-index: -1;
+    inset: 0;
     border-radius: inherit;
-    background: var(--tint);
   }
-  .wave ~ .section.selected::before {
-    background: color-mix(in srgb, var(--accent) 8%, transparent);
+  .section::before {
+    background: linear-gradient(var(--edge) 8px, var(--inside) 8px calc(100% - 8px), var(--edge) calc(100% - 8px)); /* geometry */
+  }
+  .section::after {
+    inset: 0 3px; /* geometry */
+    background: var(--hole);
+    mask:
+      var(--film-holes) 0 2px / 11px 4px round no-repeat, /* geometry */
+      var(--film-holes) 0 calc(100% - 2px) / 11px 4px round no-repeat; /* geometry */
+  }
+  .section.narrow {
+    border-radius: var(--r-sm);
+  }
+  .section.tiny {
+    border-radius: var(--r-xs);
+  }
+  .section.tiny::before {
+    background: color-mix(in srgb, var(--cl) 55%, var(--track));
+  }
+  .section.tiny.lit::before {
+    background: var(--cl);
+  }
+  .section.narrow::after,
+  .section.tiny::after {
+    display: none;
   }
   .section.drawing {
-    border-style: dashed;
     pointer-events: none;
   }
-  .section:not(.selected) .badge {
-    background: var(--panel-2);
-    color: var(--text);
-  }
-  .badge {
+  .number {
     position: absolute;
-    top: 2px; /* geometry */
-    font-style: normal;
-    font-size: var(--t-xs);
+    top: 13px; /* geometry */
+    color: var(--cl);
+    font-size: var(--t-sm);
     font-weight: var(--w-bold);
-    background: var(--accent);
-    color: var(--on-accent);
-    padding: var(--s1) var(--s2);
-    border-radius: var(--r-pill);
+    line-height: 1;
     pointer-events: none;
+  }
+  /* over pictures */
+  .strip ~ .section .number.in {
+    padding: 2px var(--s1);
+    border-radius: var(--r-xs);
+    background: var(--cl);
+    color: var(--on-clip);
+  }
+  .narrow .number.in {
+    left: 6px !important; /* geometry */
+  }
+  .number.right {
+    left: calc(100% + 5px); /* geometry */
+  }
+  .number.left {
+    right: calc(100% + 5px); /* geometry */
   }
   .edge {
     position: absolute;
     top: 0;
     bottom: 0;
-    width: 10px; /* geometry */
+    width: 18px; /* geometry */
     cursor: ew-resize;
   }
   .edge.start {
-    left: -6px; /* geometry */
+    left: -8px; /* geometry */
   }
   .edge.end {
-    right: -6px; /* geometry */
+    right: -8px; /* geometry */
   }
+  .narrow .edge {
+    width: 12px; /* geometry */
+  }
+  /* a tiny clip keeps its middle free for picking it up */
+  .tiny .edge {
+    width: 8px; /* geometry */
+  }
+  .edge::before {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 12px; /* geometry */
+    width: var(--s1);
+    height: 26px; /* geometry */
+    margin-top: -13px; /* geometry */
+    border-radius: 2px;
+    background: var(--cl);
+    opacity: 0;
+  }
+  .edge.end::before {
+    left: 2px;
+  }
+  .narrow .edge::before {
+    left: 9px; /* geometry */
+  }
+  .narrow .edge.end::before {
+    left: -1px;
+  }
+  .selected .edge::before,
+  .edge:hover::before {
+    opacity: 1;
+  }
+  .edge:hover::before {
+    background: var(--text);
+  }
+  .tiny .edge::before {
+    display: none;
+  }
+  /* original quality starts at the closest full picture, a little before the mark */
   .lead {
     position: absolute;
-    top: 10px; /* geometry */
-    bottom: 10px; /* geometry */
-    border-top: 2px dashed var(--accent);
-    border-bottom: 2px dashed var(--accent);
-    border-left: 2px dashed var(--accent);
-    border-radius: var(--r-sm) 0 0 var(--r-sm);
-    opacity: 0.75;
-    pointer-events: none;
-  }
-  .lead-label {
-    position: absolute;
-    bottom: -24px; /* geometry */
-    left: 0;
-    font-size: var(--t-xs);
-    color: var(--muted);
-    white-space: nowrap;
+    z-index: -1;
+    top: 0;
+    bottom: 0;
+    border-radius: 7px 0 0 7px; /* geometry */
+    background: repeating-linear-gradient(
+      135deg,
+      color-mix(in srgb, var(--cl) 34%, var(--track)) 0 2px,
+      transparent 2px 6px /* geometry */
+    );
   }
   .pending {
     position: absolute;
     top: 0;
     bottom: 0;
     width: 2px; /* geometry */
-    background: var(--accent);
+    background: var(--muted-hi);
     pointer-events: none;
   }
   .playhead {
     position: absolute;
-    top: 22px; /* geometry */
-    bottom: -2px; /* geometry */
+    top: 19px; /* geometry */
+    height: calc(var(--track-h) + 10px); /* geometry */
     width: 2px; /* geometry */
     margin-left: -1px; /* geometry */
     background: var(--text);
@@ -729,6 +845,9 @@
     width: 26px; /* geometry */
     pointer-events: auto;
     cursor: grab;
+  }
+  .grab.short {
+    bottom: calc(var(--track-h) + 2px);
   }
   .grab::before {
     content: "";
@@ -763,8 +882,7 @@
     transform: translateX(-50%);
     font-size: var(--t-xs);
     font-variant-numeric: tabular-nums;
-    background: var(--panel-2);
-    border: 1px solid var(--line);
+    background: var(--key-hi);
     padding: var(--s1) var(--s2);
     border-radius: var(--r-sm);
     white-space: nowrap;

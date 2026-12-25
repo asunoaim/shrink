@@ -3,6 +3,7 @@
 
 use crate::clipboard;
 use crate::engine::encoder::{self, Encoder};
+use crate::engine::naming;
 use crate::engine::plan::{self, ExportJob, ExportRequest};
 use crate::engine::preview;
 use crate::engine::probe::{self, ClipInfo};
@@ -390,12 +391,17 @@ pub fn size_advice(state: State<'_, AppState>, longest: f64, target_bytes: u64, 
 
 /// Plans the export and starts it in the background. Reuses cached prepared clips when matching,
 /// and runs uncached jobs in parallel. Progress arrives as `export-event`, the end as `export-done`.
+/// With `joined`, all sections become one file and count as clip 1.
 #[tauri::command]
 pub async fn start_export(
     app: AppHandle,
     request: ExportRequest,
     copy_to_clipboard: bool,
+    joined: Option<bool>,
 ) -> Result<Vec<ExportJob>> {
+    if joined.unwrap_or(false) && request.sections.len() > 1 {
+        return start_joined_export(app, request, copy_to_clipboard).await;
+    }
     let app_for_plan = app.clone();
     let ((jobs, tools, src_meta), cancel, exporting) = tauri::async_runtime::spawn_blocking(move || {
         let state = app_for_plan.state::<AppState>();
@@ -487,6 +493,109 @@ pub async fn start_export(
     Ok(jobs)
 }
 
+/// Save every section as one video. It is made in the cache first, so copying it before or after is instant.
+async fn start_joined_export(app: AppHandle, request: ExportRequest, copy_to_clipboard: bool) -> Result<Vec<ExportJob>> {
+    let app_for_plan = app.clone();
+    let ((joined, tools, output, exporting), cancel) = tauri::async_runtime::spawn_blocking(move || {
+        let state = app_for_plan.state::<AppState>();
+        state.begin_export(|| {
+            let tools = state.tools()?;
+            let mut info = state.clip()?;
+            if matches!(request.mode, plan::Mode::Original) {
+                info.keyframes = state.ensure_keyframes(Some(&app_for_plan), &tools, &info.path)?;
+            }
+            let encoder = state.wait_encoder(&app_for_plan, &tools);
+            let joined = JoinedClip::plan(&clip_cache(&app_for_plan)?, &info, &request, encoder)?;
+            let stem = info.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "clip".into());
+            let output = naming::joined_path(&request.out_dir, &stem, request.sections.len(), &joined.ext, &|p| p.exists());
+            Ok((joined, tools, output, state.exporting.clone()))
+        })
+    })
+    .await
+    .map_err(|e| EngineError::InvalidRequest(e.to_string()))??;
+
+    std::thread::spawn(move || {
+        let _ = app.emit("export-event", RunEvent::ClipStarted { clip_number: 1, clip_count: 1 });
+        // the last bit is for copying the finished video to its folder
+        const MAKING: f64 = 0.95;
+        let saved = joined
+            .prepare(&tools, &cancel, &mut |f| {
+                let _ = app.emit("export-event", RunEvent::Progress { clip_number: 1, fraction: f * MAKING });
+            })
+            .and_then(|ready| {
+                runner::copy_file_cancellable(&ready, &output, &cancel, &mut |f| {
+                    let _ = app.emit("export-event", RunEvent::Progress { clip_number: 1, fraction: MAKING + f * (1.0 - MAKING) });
+                })
+            });
+        let outcome = match saved {
+            Ok(size_bytes) => ClipOutcome::Done { output: output.clone(), size_bytes },
+            Err(EngineError::Cancelled) => ClipOutcome::Cancelled,
+            Err(e) => ClipOutcome::Failed { error: e.user_message(), detail: e.to_string() },
+        };
+        let _ = app.emit("export-event", RunEvent::ClipFinished { clip_number: 1, outcome: outcome.clone() });
+        let done = matches!(outcome, ClipOutcome::Done { .. });
+        let copied_to_clipboard = copy_to_clipboard && done && clipboard::copy_files(&[output]).is_ok();
+        exporting.store(false, Ordering::SeqCst);
+        let _ = app.emit("export-done", ExportDone { outcomes: vec![outcome], copied_to_clipboard });
+    });
+    Ok(Vec::new())
+}
+
+/// Several sections as one video, kept in the cache under a name only the same request gets again.
+struct JoinedClip {
+    jobs: Vec<ExportJob>,
+    dir: PathBuf,
+    ext: String,
+}
+
+impl JoinedClip {
+    fn plan(cache: &Path, info: &ClipInfo, request: &ExportRequest, encoder: Encoder) -> Result<Self> {
+        let source = source_fingerprint(&info.path)?;
+        let jobs = plan::plan_copy(info, request, encoder, &|_| false)?;
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        "joined-v1".hash(&mut h);
+        for job in &jobs {
+            job.logical_cache_key(source.0, source.1).hash(&mut h);
+        }
+        // a shrunk video is one job, whose key doesn't list its cuts
+        let mut cuts: Vec<(i64, i64)> = request
+            .sections
+            .iter()
+            .map(|s| ((s.start * 1_000_000.0).round() as i64, (s.end * 1_000_000.0).round() as i64))
+            .collect();
+        cuts.sort_unstable();
+        cuts.hash(&mut h);
+        let ext = jobs
+            .first()
+            .and_then(|j| j.output.extension())
+            .map(|e| e.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "mp4".into());
+        Ok(Self { jobs, dir: cache.join(format!("{:016x}", h.finish())), ext })
+    }
+
+    fn prepare(self, tools: &Tools, cancel: &CancelFlag, report: &mut dyn FnMut(f64)) -> Result<PathBuf> {
+        std::fs::create_dir_all(&self.dir)?;
+        if let Some(ready) = find_cached_prepared(&self.dir, &self.ext) {
+            report(1.0);
+            return Ok(ready);
+        }
+        // made in a hidden folder, so an unfinished video is never mistaken for a finished one
+        let work = tempfile::Builder::new().prefix(".tmp-").tempdir_in(&self.dir)?;
+        let jobs = self
+            .jobs
+            .into_iter()
+            .map(|mut job| {
+                job.output = work.path().join(format!("Combined.{}", self.ext));
+                job
+            })
+            .collect();
+        let made = runner::prepare_file(tools, jobs, cancel, report)?;
+        let target = self.dir.join(format!("Combined.{}", self.ext));
+        commit_temp_file(&made, &target)?;
+        Ok(target)
+    }
+}
+
 #[tauri::command]
 pub async fn waveform(app: AppHandle, path: PathBuf) -> Result<Vec<u16>> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -541,18 +650,16 @@ pub async fn prepare_clip(
     let path = tauri::async_runtime::spawn_blocking(move || -> Result<PathBuf> {
         let state = app.state::<AppState>();
         if request.sections.len() != 1 {
-            let ((jobs, tools), cancel) = state.begin_export(|| {
+            let ((joined, tools), cancel) = state.begin_export(|| {
                 let tools = state.tools()?;
                 let mut info = state.clip_if(&path)?;
                 if matches!(request.mode, plan::Mode::Original) {
                     info.keyframes = state.ensure_keyframes(Some(&app), &tools, &path)?;
                 }
-                request.out_dir = clip_cache(&app)?;
-                std::fs::create_dir_all(&request.out_dir)?;
-                let jobs = plan::plan_copy(&info, &request, state.wait_encoder(&app, &tools), &|p| p.exists())?;
-                Ok((jobs, tools))
+                let encoder = state.wait_encoder(&app, &tools);
+                Ok((JoinedClip::plan(&clip_cache(&app)?, &info, &request, encoder)?, tools))
             })?;
-            let result = runner::prepare_file(&tools, jobs, &cancel, &mut |fraction| {
+            let result = joined.prepare(&tools, &cancel, &mut |fraction| {
                 let _ = app.emit("clip-progress", fraction);
             });
             state.exporting.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -1131,6 +1238,30 @@ mod tests {
         std::fs::write(&friendly, b"ready-video").unwrap();
         assert_eq!(find_cached_prepared(dir.path(), "mp4"), Some(friendly));
         assert!(find_cached_prepared(dir.path(), "mkv").is_none());
+    }
+
+    #[test]
+    fn a_joined_video_is_reused_only_for_the_same_cuts() {
+        let d = tempfile::tempdir().unwrap();
+        let source = d.path().join("game.mp4");
+        std::fs::write(&source, b"recording").unwrap();
+        let mut clip = info(&source.to_string_lossy());
+        clip.size_bytes = 100_000_000;
+        let dir = |mode: &plan::Mode, cuts: &[(f64, f64)]| {
+            let request = ExportRequest {
+                sections: cuts.iter().map(|&(start, end)| plan::Section { start, end, number: None }).collect(),
+                mode: mode.clone(),
+                audio_tracks: vec![],
+                out_dir: PathBuf::new(),
+            };
+            JoinedClip::plan(d.path(), &clip, &request, Encoder::X264).unwrap().dir
+        };
+        for mode in [plan::Mode::Original, plan::Mode::Shrink { target_bytes: 10_000_000, format: None }] {
+            let first = dir(&mode, &[(1.0, 2.0), (4.0, 6.0)]);
+            assert_eq!(first, dir(&mode, &[(4.0, 6.0), (1.0, 2.0)]), "order doesn't matter");
+            // same start and total length, other cuts
+            assert_ne!(first, dir(&mode, &[(1.0, 3.0), (4.0, 5.0)]));
+        }
     }
 
     #[test]

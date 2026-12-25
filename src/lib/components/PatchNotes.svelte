@@ -15,11 +15,11 @@
   let dialog: HTMLDialogElement;
 </script>
 
-<button class="notes" aria-haspopup="dialog" onclick={() => dialog.showModal()}>Patch notes</button>
+<button class="btn" aria-haspopup="dialog" onclick={() => dialog.showModal()}>Patch notes</button>
 <dialog bind:this={dialog} aria-labelledby="notes-title">
   <form method="dialog">
     <h2 id="notes-title">Patch notes</h2>
-    <button class="btn ghost small">Close</button>
+    <button class="btn">Close</button>
   </form>
   <div class="history">
     {#each releases as release, index}
@@ -36,36 +36,13 @@
 </dialog>
 
 <style>
-  .notes {
-    flex: none;
-    padding: var(--s1) var(--s2);
-    height: 28px; /* geometry */
-    border: none;
-    border-radius: var(--r-sm);
-    background: transparent;
-    color: var(--muted-hi);
-    font-size: var(--t-sm);
-    font-weight: var(--w-medium);
-  }
-  .notes:hover {
-    color: var(--text);
-    background: var(--panel-2);
-  }
   dialog {
     width: 540px; /* geometry */
     max-height: 85vh;
-    padding: 0;
-    background: var(--panel);
-    color: var(--text);
-    border: 1px solid var(--line);
-    border-radius: var(--r-md);
   }
   dialog[open] {
     display: flex;
     flex-direction: column;
-  }
-  dialog::backdrop {
-    background: var(--scrim);
   }
   form {
     display: flex;
@@ -76,7 +53,7 @@
   }
   h2 {
     margin: 0;
-    font-size: var(--t-xl);
+    font-size: 18px; /* geometry */
     font-weight: var(--w-bold);
   }
   .history {
@@ -100,10 +77,7 @@
     font-variant-numeric: tabular-nums;
     font-weight: var(--w-bold);
   }
-  details[open] strong {
-    color: var(--accent);
-  }
-  ul {
+    ul {
     margin: 0;
     padding: 0 0 var(--s4) var(--s4);
     line-height: 1.5;
