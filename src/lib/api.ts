@@ -29,7 +29,6 @@ export type Suggestion = { format: Format; bpp: number; clean: boolean; suggeste
 export type SizeAdvice = {
   sliderMinBytes: number;
   sliderMaxBytes: number;
-  warnMaxBytes: number;
   tooSmall: boolean;
   suggestions: Suggestion[];
 };

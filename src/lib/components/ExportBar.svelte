@@ -5,6 +5,7 @@
   import { posToValue, valueToPos } from "$lib/slider";
   import { say } from "$lib/announce.svelte";
   import { radioKeys } from "$lib/radio-keys";
+  import { choices, current, type Choice } from "$lib/resolution";
 
   export type Phase = "idle" | "exporting" | "done";
   export type Progress = { clip: number; completed: number; count: number; fraction: number; eta: number | null; preparing: boolean };
@@ -27,6 +28,7 @@
     onstop,
     advice,
     combinedAdvice,
+    clipAdvice,
     source,
     hdr,
     tracks,
@@ -62,6 +64,8 @@
     onstop: () => void;
     advice: SizeAdvice | null;
     combinedAdvice: SizeAdvice | null;
+    /** For the selected clip, or the longest one when none is selected. */
+    clipAdvice: SizeAdvice | null;
     source: Format;
     hdr: boolean;
     tracks: AudioTrack[];
@@ -82,11 +86,12 @@
 
   const minMb = $derived(advice ? bytesToMb(advice.sliderMinBytes) : 1);
   const maxMb = $derived(advice ? Math.max(bytesToMb((combinedAdvice ?? advice).sliderMaxBytes), minMb) : 100);
-  const warnMb = $derived(advice ? bytesToMb(advice.warnMaxBytes) : 0);
   const pos = $derived(valueToPos(targetMb, minMb, maxMb));
-  const zone = $derived(valueToPos(warnMb, minMb, maxMb));
   const tooLow = $derived(mode === "shrink" && !!advice && mbToBytes(targetMb) < advice.sliderMinBytes);
-  const inZone = $derived(mode === "shrink" && !tooLow && !!advice?.tooSmall && !chosenFormat);
+  const formats = $derived(choices(clipAdvice, source, chosenFormat));
+  const used = $derived(current(formats, chosenFormat));
+  const combinedUse = $derived(current(choices(combinedAdvice, source, chosenFormat), chosenFormat));
+  const blocky = $derived(mode === "shrink" && !tooLow && used.verdict === "blocky");
   /** Rounded up the way it is shown, so the number on the button really is enough. */
   const enough = $derived(minMb < 10 ? Math.ceil(minMb * 10) / 10 : Math.ceil(minMb));
   const combineNeeds = $derived(
@@ -97,6 +102,7 @@
 
   let copyOptions = $state<HTMLDivElement>();
   let options = $state<HTMLDivElement>();
+  let formatMenu = $state<HTMLDivElement>();
   const percent = $derived(Math.floor(fraction * 100));
   let editing = $state(false);
   let typed = $state("");
@@ -130,13 +136,6 @@
       say(`Export finished: ${summary || "nothing saved"}.${problem}${copiedToClipboard ? " Copied to clipboard." : ""}`);
     });
   });
-  const chosenClean = $derived(
-    !!chosenFormat &&
-      !!advice?.suggestions.find(
-        (s) => s.format.height === chosenFormat!.height && Math.round(s.format.fps) === Math.round(chosenFormat!.fps),
-      )?.clean,
-  );
-
   function showMb(mb: number) {
     return mb < 10 ? mb.toFixed(1) : Math.round(mb).toString();
   }
@@ -176,10 +175,15 @@
     onsize(mb);
   }
 
-  /** Small pictures have few details left, so a good bitrate alone doesn't make them look clean. */
-  function verdict(f: Format, clean: boolean): "clean" | "soft" | "blocky" {
-    if (!clean) return "blocky";
-    return Math.min(f.width, f.height) >= Math.min(720, source.width, source.height) ? "clean" : "soft";
+  /** For narrow windows: only the half that differs from the recording. */
+  const shortFormat = (f: Format) =>
+    fmtFormat(f).split(" · ")[f.height === source.height && Math.round(f.fps) !== Math.round(source.fps) ? 1 : 0];
+
+  function describe(c: Choice) {
+    const look = { clean: "", soft: "softer picture", blocky: "may look blocky" }[c.verdict];
+    const who = c.value === null ? "Automatic" : c.format === source ? "Same as your recording" : "";
+    const text = [who, look].filter(Boolean).join(", ") || "Has enough room";
+    return text[0].toUpperCase() + text.slice(1);
   }
 
   function toggleTrack(i: number) {
@@ -254,8 +258,7 @@
             {/each}
           </div>
           <div class="size">
-            <div class="slider" class:warn={inZone}>
-              <div class="zone" style:width={`${zone * 100}%`}></div>
+            <div class="slider" class:warn={blocky}>
               <div class="fill" style:width={`${pos * 100}%`}></div>
               <input
                 type="range"
@@ -268,7 +271,7 @@
                 onkeydown={onSlideKey}
                 onkeyup={() => onsize(targetMb)}
                 aria-label="Target size per file"
-                aria-valuetext={`${showMb(targetMb)} MB`}
+                aria-valuetext={`${showMb(targetMb)} MB, ${fmtFormat(used.format)}`}
               />
             </div>
             {#if editing}
@@ -285,7 +288,7 @@
                 }}
               />
             {:else}
-              <button class="val" class:warn={inZone} onclick={startEdit} title="Click to type a size">
+              <button class="val" class:warn={blocky} onclick={startEdit} title="Click to type a size">
                 {showMb(targetMb)} MB<small>{count > 1 ? "per file" : ""}</small>
               </button>
             {/if}
@@ -344,8 +347,51 @@
           {comparing ? "Close comparison" : job === "compare" ? percent + "%" : "Compare"}
         </button>
       {/if}
-      {#if mode === "shrink" && active}
-        <span class="format muted">{fmtFormat(chosenFormat ?? source)}</span>
+      {#if mode === "shrink" && count && !tooLow}
+        {#if formats.length > 1}
+          <button
+            class="btn ghost dropdown"
+            class:blocky
+            popovertarget="formats"
+            aria-label={`Resolution: ${fmtFormat(used.format)}, ${chosenFormat ? "your choice" : "lowered to fit"}${blocky ? ", may look blocky" : ""}`}
+          >
+            {#if blocky}<span class="dot">!</span>{/if}
+            <span class="long">{chosenFormat ? "" : "Lowered to "}{fmtFormat(used.format)}</span>
+            <span class="short">{chosenFormat ? "" : "↓ "}{shortFormat(used.format)}</span>
+            {@render chevron()}
+          </button>
+          <div class="options" id="formats" popover="auto" bind:this={formatMenu}>
+            <p class="note">
+              {#if clipAdvice?.tooSmall}
+                {showMb(targetMb)} MB is tight for {active ? "this clip" : "the longest clip"}. At {fmtFormat(source)}, fast
+                movement may look blocky.
+              {:else}
+                {active ? "This clip" : "Every clip"} has room for {fmtFormat(source)}.
+              {/if}
+              {#if count > 1}{chosenFormat ? "Your choice applies to every clip." : "shrink lowers only the clips that need it."}{/if}
+            </p>
+            <div class="formats" role="radiogroup" use:radioKeys aria-label="Resolution">
+              {#each formats as c (c.value === null ? "auto" : fmtFormat(c.format))}
+                <button
+                  role="radio"
+                  aria-checked={c === used}
+                  tabindex={c === used ? 0 : -1}
+                  onclick={(e) => {
+                    chosenFormat = c.value;
+                    if (e.detail) formatMenu?.hidePopover(); // arrow keys keep it open
+                  }}
+                >
+                  <b>{fmtFormat(c.format)}</b>
+                  <span>{describe(c)}</span>
+                </button>
+              {/each}
+            </div>
+          </div>
+        {:else}
+          <span class="format" class:muted={!blocky} class:blocky>
+            {fmtFormat(used.format)}{blocky ? ", may look blocky" : ""}
+          </span>
+        {/if}
       {/if}
       <span class="grow"></span>
       {#if job}
@@ -353,7 +399,7 @@
       {:else}
         <div class="summary">
           {#if active}
-            <span>Clip {active.number} · {(active.end - active.start).toFixed(1)}s{clipSize ? ` · ${clipSize}` : ""}</span>
+            <span>Clip {active.number} · {(active.end - active.start).toFixed(1)}s{#if clipSize}<i class="long">{" · "}</i><i>{clipSize}</i>{/if}</span>
           {:else}
             <span class="muted">{count ? "Select a clip to copy" : "Drag on the timeline to mark a clip"}</span>
           {/if}
@@ -407,8 +453,10 @@
               <span>{count} clips in one video{mode === "shrink" ? ` · ${showMb(targetMb)} MB total` : ""}</span>
               {#if combineNeeds}
                 <span class="warning">Needs at least {showMb(combineNeeds)} MB.</span>
-              {:else if mode === "shrink" && combinedAdvice?.tooSmall && !chosenFormat}
+              {:else if mode === "shrink" && combinedUse.verdict === "blocky"}
                 <span class="warning">Fast movement may look blocky.</span>
+              {:else if mode === "shrink" && !chosenFormat && combinedUse.format !== source}
+                <span>Lowered to {fmtFormat(combinedUse.format)} to fit</span>
               {/if}
             </button>
           </div>
@@ -422,33 +470,6 @@
         <span><b>{showMb(targetMb)} MB is too small</b> <span class="muted"> · {count > 1 ? "The longest clip" : "This clip"} needs at least {showMb(enough)} MB.</span></span>
         <span class="grow"></span>
         <button class="fix" onclick={() => setSize(enough)}>Use {showMb(enough)} MB</button>
-      </div>
-    {:else if mode === "shrink" && chosenFormat}
-      <div class="line">
-        <span class="dot ok">✓</span>
-        <span>
-          Exporting at <b>{fmtFormat(chosenFormat)}</b>
-          <span class="muted">
-            to fit {showMb(targetMb)} MB. {{
-              clean: "Fast movement should hold up.",
-              soft: "The picture will be softer, but less blocky.",
-              blocky: "Fast movement may still look blocky.",
-            }[verdict(chosenFormat, chosenClean)]}
-          </span>
-        </span>
-        <span class="grow"></span>
-        <button class="fix alt" onclick={() => (chosenFormat = null)}>Keep {fmtFormat(source)}</button>
-      </div>
-    {:else if inZone && advice}
-      <div class="line">
-        <span class="dot">!</span>
-        <span><b>Tight for {fmtFormat(source)}</b> <span class="muted"> · Fast movement may look blocky.</span></span>
-        <span class="grow"></span>
-        {#each advice.suggestions as s}
-          <button class="fix" class:alt={!s.suggested} onclick={() => (chosenFormat = s.format)}>
-            {s.suggested ? "Use " : ""}{fmtFormat(s.format)}{{ clean: " · should look clean", soft: " · softer", blocky: "" }[verdict(s.format, s.clean)]}
-          </button>
-        {/each}
       </div>
     {/if}
     {#if mode === "shrink" && encoder === "x264"}
@@ -553,6 +574,44 @@
   #output-options {
     position-anchor: --output-options;
   }
+  [popovertarget="formats"] {
+    anchor-name: --formats;
+  }
+  #formats {
+    position-anchor: --formats;
+  }
+  .blocky {
+    color: var(--warn);
+  }
+  .formats {
+    display: grid;
+    gap: var(--s1);
+  }
+  .formats button {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: var(--s4);
+    padding: var(--s2) var(--s3);
+    border: 1px solid transparent;
+    border-radius: var(--r-sm);
+    background: transparent;
+    text-align: left;
+  }
+  .formats button:hover {
+    background: var(--panel-2);
+  }
+  .formats button[aria-checked="true"] {
+    border-color: var(--accent);
+  }
+  .formats b {
+    font-weight: var(--w-bold);
+    white-space: nowrap;
+  }
+  .formats span {
+    color: var(--muted-hi);
+    font-size: var(--t-sm);
+  }
   [popovertarget="tracks"] {
     anchor-name: --tracks;
   }
@@ -595,6 +654,12 @@
     line-height: 1.35;
     white-space: nowrap;
     font-variant-numeric: tabular-nums;
+  }
+  .summary i {
+    font-style: normal;
+  }
+  .short {
+    display: none;
   }
   .copy,
   .dropdown,
@@ -728,7 +793,8 @@
     align-items: center;
     gap: var(--s3);
   }
-  #tracks .note {
+  #tracks .note,
+  #formats .note {
     margin: 0 0 var(--s3);
     color: var(--muted);
     font-size: var(--t-sm);
@@ -742,7 +808,6 @@
     flex: 1;
     height: 22px; /* geometry */
   }
-  .slider .zone,
   .slider .fill {
     position: absolute;
     left: 0;
@@ -760,9 +825,6 @@
     height: 6px; /* geometry */
     border-radius: var(--r-sm);
     background: var(--panel-2);
-  }
-  .slider .zone {
-    background: var(--warn-zone);
   }
   .slider .fill {
     background: var(--accent);
@@ -873,9 +935,6 @@
     font-size: var(--t-sm);
     flex: none;
   }
-  .dot.ok {
-    background: var(--ok);
-  }
   .fix {
     font-size: var(--t-sm);
     padding: var(--s1) var(--s3);
@@ -884,11 +943,6 @@
     color: var(--warn);
     font-weight: var(--w-bold);
     background: transparent;
-  }
-  .fix.alt {
-    border-color: var(--line);
-    color: var(--muted);
-    font-weight: var(--w-medium);
   }
   .fix:hover {
     background: var(--warn-soft);
@@ -968,6 +1022,15 @@
     }
     .row .summary {
       font-size: var(--t-sm);
+    }
+  }
+  @media (max-width: 940px) { /* geometry */
+    .long {
+      display: none;
+    }
+    .short,
+    .summary i:not(.long) {
+      display: block;
     }
   }
 </style>

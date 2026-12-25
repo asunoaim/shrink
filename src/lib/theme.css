@@ -19,7 +19,6 @@
   --on-accent: #111417; /* 4.8:1 on --accent */
   --warn: #f2b640;
   --warn-soft: rgba(242, 182, 64, 0.12);
-  --warn-zone: rgba(242, 182, 64, 0.32);
   --warn-ring: rgba(242, 182, 64, 0.45);
   --on-warn: #111417;
   --ok: #8fc98a;

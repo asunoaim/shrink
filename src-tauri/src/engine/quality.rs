@@ -68,39 +68,29 @@ pub fn bpp(video_bps: u64, f: &Format) -> f64 {
     video_bps as f64 / (f.width as f64 * f.height as f64 * f.fps)
 }
 
-/// Largest target (bytes) that still falls inside the "too small" zone.
-pub fn warn_zone_max_bytes(duration: f64, has_audio: bool, f: &Format) -> u64 {
-    let video = WARN_BPP * f.width as f64 * f.height as f64 * f.fps;
-    let audio = if has_audio { AUDIO_BPS as f64 } else { 0.0 };
-    ((video / (1.0 - SAFETY) + audio) * duration / 8.0).ceil() as u64
-}
-
 /// Slider upper end: the longest section at the source's own bitrate, at least 1 MB.
 pub fn slider_max_bytes(source_bytes: u64, source_duration: f64, longest_section: f64) -> u64 {
     let share = (source_bytes as f64 * longest_section / source_duration).round() as u64;
     share.max(MIB)
 }
 
-/// Everything the size slider needs for the current sections and target.
+/// Everything the size slider and the resolution menu need for one length and target.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SizeAdvice {
     pub slider_min_bytes: u64,
     pub slider_max_bytes: u64,
-    /// Targets at or below this are in the yellow zone.
-    pub warn_max_bytes: u64,
     pub too_small: bool,
     pub suggestions: Vec<Suggestion>,
 }
 
-/// Advice for the longest section, since it's the one that needs the most room.
+/// Advice for `longest` seconds of video. The longest section is the one that needs the most room.
 pub fn advice(source_bytes: u64, source_duration: f64, longest: f64, target_bytes: u64, has_audio: bool, src: &Format) -> SizeAdvice {
     let min = min_bytes(longest, has_audio);
     let max = slider_max_bytes(source_bytes, source_duration, longest);
     SizeAdvice {
         slider_min_bytes: min.max(MIB).min(max),
         slider_max_bytes: max,
-        warn_max_bytes: warn_zone_max_bytes(longest, has_audio, src),
         too_small: bpp(video_bitrate(target_bytes, longest, has_audio), src) < WARN_BPP,
         suggestions: suggestions(target_bytes, longest, has_audio, src),
     }
@@ -139,13 +129,13 @@ pub fn candidates(src: &Format) -> Vec<Format> {
 /// Heights to try for full-fps options: 720p and up (gameplay turns to mush below).
 const MIN_FULL_FPS_HEIGHT: u32 = 720;
 
-/// One-click fixes for a tight target, keeping the frame rate as long as possible:
+/// Formats for a tight target, keeping the frame rate as long as possible:
 /// 1. full fps at 720p or higher (the highest clean one),
 /// 2. otherwise a lower fps (60, or 30 for 60 fps sources) at 720p or higher,
 /// 3. otherwise the best clean (or smallest) format of any kind, but never above 60 fps:
 ///    at these sizes the picture needs the bits more than the motion does.
 ///
-/// The first entry is the suggestion; the second, if any, keeps more of the source.
+/// The first entry is what shrink uses by itself; the second, if any, keeps more of the source.
 /// Empty when the source format is fine.
 pub fn suggestions(target_bytes: u64, duration: f64, has_audio: bool, src: &Format) -> Vec<Suggestion> {
     let vbps = video_bitrate(target_bytes, duration, has_audio);
@@ -196,6 +186,11 @@ pub fn suggestions(target_bytes: u64, duration: f64, has_audio: bool, src: &Form
     out
 }
 
+/// The lower format shrink uses by itself, or `None` when the source format has enough room.
+pub fn auto_format(target_bytes: u64, duration: f64, has_audio: bool, src: &Format) -> Option<Format> {
+    suggestions(target_bytes, duration, has_audio, src).first().map(|s| s.format)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -227,14 +222,6 @@ mod tests {
         // 12 Mbps at 1080p120 looked like the original (VMAF 96.1)
         let b = bpp(12_000_000, &FHD120);
         assert!((b - 0.0482).abs() < 0.0005, "{b}");
-    }
-
-    #[test]
-    fn warn_zone_boundary_sits_at_warn_bpp() {
-        let max = warn_zone_max_bytes(30.0, true, &QHD120);
-        let at = bpp(video_bitrate(max, 30.0, true), &QHD120);
-        assert!((at - WARN_BPP).abs() < 0.0005, "{at}");
-        assert!(bpp(video_bitrate(max - MIB, 30.0, true), &QHD120) < WARN_BPP);
     }
 
     #[test]
@@ -327,7 +314,7 @@ mod tests {
     fn advice_for_tight_target_flags_zone_and_suggests() {
         let a = advice(200 * MIB, 70.0, 30.0, 10 * MIB, true, &QHD120);
         assert!(a.too_small);
-        assert_eq!(a.warn_max_bytes, warn_zone_max_bytes(30.0, true, &QHD120));
+        assert_eq!(auto_format(10 * MIB, 30.0, true, &QHD120), Some(a.suggestions[0].format));
         assert_eq!(a.slider_max_bytes, slider_max_bytes(200 * MIB, 70.0, 30.0));
         assert!(a.suggestions[0].suggested);
         // the smallest allowed target still leaves the minimum video bitrate
@@ -340,6 +327,7 @@ mod tests {
         let a = advice(200 * MIB, 70.0, 10.0, 60 * MIB, true, &QHD120);
         assert!(!a.too_small);
         assert!(a.suggestions.is_empty());
+        assert_eq!(auto_format(60 * MIB, 10.0, true, &QHD120), None);
     }
 
     #[test]
