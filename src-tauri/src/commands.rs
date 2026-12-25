@@ -544,7 +544,8 @@ async fn start_joined_export(app: AppHandle, request: ExportRequest, copy_to_cli
 /// Several sections as one video, kept in the cache under a name only the same request gets again.
 struct JoinedClip {
     jobs: Vec<ExportJob>,
-    dir: PathBuf,
+    /// Where the finished video goes. The file name is what people see when they paste it.
+    target: PathBuf,
     ext: String,
 }
 
@@ -570,17 +571,21 @@ impl JoinedClip {
             .and_then(|j| j.output.extension())
             .map(|e| e.to_string_lossy().into_owned())
             .unwrap_or_else(|| "mp4".into());
-        Ok(Self { jobs, dir: cache.join(format!("{:016x}", h.finish())), ext })
+        let stem = info.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "clip".into());
+        let dir = cache.join(format!("{:016x}", h.finish()));
+        let target = naming::joined_path(&dir, &stem, request.sections.len(), &ext, &|_| false);
+        Ok(Self { jobs, target, ext })
     }
 
     fn prepare(self, tools: &Tools, cancel: &CancelFlag, report: &mut dyn FnMut(f64)) -> Result<PathBuf> {
-        std::fs::create_dir_all(&self.dir)?;
-        if let Some(ready) = find_cached_prepared(&self.dir, &self.ext) {
+        let dir = self.target.parent().unwrap_or(Path::new("."));
+        std::fs::create_dir_all(dir)?;
+        if self.target.metadata().is_ok_and(|m| m.is_file() && m.len() > 0) {
             report(1.0);
-            return Ok(ready);
+            return Ok(self.target);
         }
         // made in a hidden folder, so an unfinished video is never mistaken for a finished one
-        let work = tempfile::Builder::new().prefix(".tmp-").tempdir_in(&self.dir)?;
+        let work = tempfile::Builder::new().prefix(".tmp-").tempdir_in(dir)?;
         let jobs = self
             .jobs
             .into_iter()
@@ -590,9 +595,8 @@ impl JoinedClip {
             })
             .collect();
         let made = runner::prepare_file(tools, jobs, cancel, report)?;
-        let target = self.dir.join(format!("Combined.{}", self.ext));
-        commit_temp_file(&made, &target)?;
-        Ok(target)
+        commit_temp_file(&made, &self.target)?;
+        Ok(self.target)
     }
 }
 
@@ -1247,20 +1251,21 @@ mod tests {
         std::fs::write(&source, b"recording").unwrap();
         let mut clip = info(&source.to_string_lossy());
         clip.size_bytes = 100_000_000;
-        let dir = |mode: &plan::Mode, cuts: &[(f64, f64)]| {
+        let target = |mode: &plan::Mode, cuts: &[(f64, f64)]| {
             let request = ExportRequest {
                 sections: cuts.iter().map(|&(start, end)| plan::Section { start, end, number: None }).collect(),
                 mode: mode.clone(),
                 audio_tracks: vec![],
                 out_dir: PathBuf::new(),
             };
-            JoinedClip::plan(d.path(), &clip, &request, Encoder::X264).unwrap().dir
+            JoinedClip::plan(d.path(), &clip, &request, Encoder::X264).unwrap().target
         };
         for mode in [plan::Mode::Original, plan::Mode::Shrink { target_bytes: 10_000_000, format: None }] {
-            let first = dir(&mode, &[(1.0, 2.0), (4.0, 6.0)]);
-            assert_eq!(first, dir(&mode, &[(4.0, 6.0), (1.0, 2.0)]), "order doesn't matter");
+            let first = target(&mode, &[(1.0, 2.0), (4.0, 6.0)]);
+            assert_eq!(first, target(&mode, &[(4.0, 6.0), (1.0, 2.0)]), "order doesn't matter");
             // same start and total length, other cuts
-            assert_ne!(first, dir(&mode, &[(1.0, 3.0), (4.0, 5.0)]));
+            assert_ne!(first, target(&mode, &[(1.0, 3.0), (4.0, 5.0)]));
+            assert_eq!(first.file_name().unwrap(), "game - 2 clips.mp4", "the name people see when they paste it");
         }
     }
 

@@ -41,6 +41,7 @@
     formats,
     used,
     roomy,
+    varies,
     source,
     hdr,
     slow,
@@ -84,6 +85,8 @@
     used: Choice;
     /** The limit is above what the recording itself needs, so nothing has to give. */
     roomy: boolean;
+    /** Automatic gives longer clips a lower picture than shorter ones. */
+    varies: boolean;
     source: Format;
     hdr: boolean;
     /** Shrinking runs on the processor. */
@@ -94,7 +97,7 @@
     tracks: AudioTrack[];
     selectedTracks?: number[];
     phase: Phase;
-    saving: { at: number; count: number; eta: number | null; preparing: boolean } | null;
+    saving: { count: number; eta: number | null; preparing: boolean } | null;
     /** One line about the finished save. */
     result: string;
     /** Clips that were cancelled or failed. */
@@ -150,7 +153,7 @@
 
   function describe(c: Choice) {
     if (c.verdict === "blocky") return "May look blocky";
-    if (c.value === null) return "Lowered so it fits";
+    if (c.value === null) return varies ? "For this clip, others differ" : "Lowered so it fits";
     if (c.format === source) return "Same as your recording";
     return "Softer picture";
   }
@@ -254,7 +257,7 @@
   {/if}
 
   {#if rows.length}
-    <ul class="list" class:more class:fused={joined} class:lone={rows.length === 1} bind:this={list} onscroll={measure}>
+    <ul class="list" class:more class:fused={joined} class:lone={rows.length === 1} class:tens={rows.length > 9} bind:this={list} onscroll={measure}>
       {#each rows as row (row.id)}
         {@const on = row.id === activeId}
         <li class="clip {colour(row.number)}" class:on data-row={row.id}>
@@ -264,10 +267,8 @@
             aria-label={`Clip ${row.number}, ${fmtLength(row.end - row.start)}, starts at ${fmtTime(row.start)}`}
             onclick={() => onpick(row)}
           >
-            <span class="pic">
-              <ClipPicture {src} start={row.start} end={row.end} {duration} {strip} {stripCount} />
-              <b>{row.number}</b>
-            </span>
+            <b class="num">{row.number}</b>
+            <span class="pic"><ClipPicture {src} start={row.start} end={row.end} {duration} {strip} {stripCount} /></span>
             <span class="what">
               <strong>{fmtLength(row.end - row.start)}</strong>
               {#if !joined}{@render under(row)}{/if}
@@ -305,7 +306,7 @@
     <div class="actions">
       {#if busy && saving}
         <span class="msg">
-          {saving.preparing ? "Preparing…" : `${saving.count > 1 ? `Saving ${saving.at} of ${saving.count}` : "Saving"}${saving.eta === null ? "" : `, ${fmtLeft(saving.eta)}`}`}
+          {saving.preparing ? "Preparing…" : `${saving.count > 1 ? `Saving ${saving.count} files` : "Saving"}${saving.eta === null ? "" : `, ${fmtLeft(saving.eta)}`}`}
         </span>
         <button class="btn" onclick={oncancel}>Cancel</button>
       {:else if job}
@@ -356,9 +357,9 @@
     <div class="line">
       <span class="name">Picture</span>
       {#if limit.mode === "original" || roomy || !rows.length || tooSmall || formats.length < 2}
-        <span class="plain">{fmtFormat(limit.mode === "original" || roomy || tooSmall ? source : used.format)}</span>
+        <span class="plain">{varies ? "Varies by clip" : fmtFormat(limit.mode === "original" || roomy || tooSmall ? source : used.format)}</span>
       {:else}
-        <Menu id="picture-options" name="Picture" label={`${used.value === null ? "Auto: " : ""}${fmtFormat(used.format)}`}>
+        <Menu id="picture-options" name="Picture" label={varies ? "Auto: varies by clip" : `${used.value === null ? "Auto: " : ""}${fmtFormat(used.format)}`}>
           {#snippet children(close)}
             {#each formats as c (c.value === null ? "auto" : fmtFormat(c.format))}
               <button
@@ -479,6 +480,8 @@
   }
 
   .list {
+    --num-w: 10px; /* geometry */
+    --pic-cut: 0px; /* geometry */
     flex: 0 1 auto;
     min-height: 0; /* geometry */
     margin: 0;
@@ -487,6 +490,10 @@
     list-style: none;
     scrollbar-width: thin;
     scrollbar-color: var(--field-line) transparent;
+  }
+  .list.tens {
+    --num-w: 16px; /* geometry */
+    --pic-cut: 8px; /* geometry */
   }
   .list.lone {
     padding-top: var(--s1);
@@ -511,9 +518,9 @@
   }
   .pick {
     display: grid;
-    grid-template-columns: var(--pic-w) minmax(0, 1fr);
+    grid-template-columns: var(--num-w) calc(var(--pic-w) - var(--pic-cut)) minmax(0, 1fr);
     align-items: center;
-    gap: 11px; /* geometry */
+    gap: var(--s2);
     padding: 0;
     border: none;
     background: none;
@@ -525,25 +532,14 @@
     display: block;
     height: var(--pic-h);
     overflow: hidden;
-    border-radius: var(--r-xs);
+    border-radius: var(--r-md);
   }
-  .on .pic {
-    box-shadow: 0 0 0 2px var(--cl);
-  }
-  .pic b {
-    position: absolute;
-    left: 0;
-    top: 0;
-    display: grid;
-    place-items: center;
-    min-width: 19px; /* geometry */
-    height: 19px; /* geometry */
-    padding: 0 5px; /* geometry */
-    border-radius: 0 0 var(--s1) 0;
-    background: var(--cl);
-    color: var(--on-clip);
-    font-size: var(--t-xs);
+  .num {
+    color: var(--cl);
+    font-size: var(--t-md);
     font-weight: var(--w-bold);
+    font-variant-numeric: tabular-nums;
+    text-align: center;
   }
   .what {
     min-width: 0; /* geometry */
@@ -626,11 +622,10 @@
     background: var(--track);
   }
   .fused .clip {
-    padding: 0 var(--s3) 0 0;
+    padding: 0 var(--s3) 0 var(--s2);
   }
   .fused .pic {
     border-radius: 0;
-    box-shadow: none;
   }
   .fused .pic::after {
     content: "";
@@ -786,8 +781,9 @@
   }
   @media (max-width: 880px), (max-height: 640px) { /* geometry */
     .clip {
-      --pic-w: 62px; /* geometry */
-      --pic-h: 38px; /* geometry */
+      --pic-w: 52px; /* geometry */
+      --pic-h: 34px; /* geometry */
+      column-gap: 6px; /* geometry */
       padding: 5px var(--s3); /* geometry */
     }
     .switch {

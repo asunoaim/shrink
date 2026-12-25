@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Format, SizeAdvice } from "./api";
-import { choices, current } from "./resolution";
+import { automatic, choices, current } from "./resolution";
 
 const qhd: Format = { width: 2560, height: 1440, fps: 120 };
 const hd120: Format = { width: 1280, height: 720, fps: 120 };
@@ -14,6 +14,14 @@ const tight: SizeAdvice = {
     { format: hd120, bpp: 0.03, clean: false, suggested: false },
   ],
 };
+
+describe("automatic", () => {
+  it("lowers only the clips that need it", () => {
+    expect(automatic(tight, qhd)).toEqual(hd60);
+    expect(automatic(roomy, qhd)).toEqual(qhd);
+    expect(automatic(null, qhd)).toEqual(qhd);
+  });
+});
 
 describe("choices", () => {
   it("offers nothing to change when the size is roomy", () => {

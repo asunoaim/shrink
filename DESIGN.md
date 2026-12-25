@@ -8,7 +8,7 @@ Give the video and timeline the most room. People use the waveform to find their
 
 Clips on the timeline are soft pieces of film: thin edges with small rounded holes, open sides, sound in the clip's own colour. Light the selected clip from behind, so its holes and sound glow. Don't draw a bright outline around it. When clips become one video, light all of them.
 
-The clips, their sizes and **Copy** live in the sidebar on the right. The timeline runs along the whole bottom.
+The clips, their sizes and **Copy** live in the sidebar on the right. Each number stands beside its picture as plain coloured text, and a lighter row marks the selected clip. The timeline runs along the whole bottom.
 
 Show feedback where the action happened. When a clip reaches the clipboard, change **Copy** to **Copied** so people know they can paste it. Keep the clip details in view.
 

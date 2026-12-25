@@ -126,7 +126,10 @@
   }
   @media (max-width: 880px), (max-height: 640px) { /* geometry */
     .field {
-      width: 98px; /* geometry */
+      width: 94px; /* geometry */
+    }
+    .field button {
+      width: 26px; /* geometry */
     }
   }
 </style>

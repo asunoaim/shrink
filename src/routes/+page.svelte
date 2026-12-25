@@ -37,7 +37,7 @@
   import { bytesToMb, fmtExact, fmtFormat, fmtLength, fmtTime, fmtMb, mbToBytes } from "$lib/format";
   import { doneOutputs, mergeRetry, retrySections } from "$lib/exporting";
   import { estimate, showMb, type Limit } from "$lib/limit";
-  import { choices, current } from "$lib/resolution";
+  import { automatic, choices, current, sameFormat } from "$lib/resolution";
   import { keyAction } from "$lib/keys";
   import { live, say } from "$lib/announce.svelte";
   import { DEFAULT_SETTINGS, initialTracks, migrateTargetMb, resolveOutDir } from "$lib/settings";
@@ -148,6 +148,8 @@
   let advice: SizeAdvice | null = $state(null);
   /** For the selected clip, or the same as `advice`. */
   let clipAdvice: SizeAdvice | null = $state(null);
+  /** For the shortest clip, or the same as `advice`. */
+  let shortAdvice: SizeAdvice | null = $state(null);
   let adviceTicket = 0;
 
   function setLimit(patch: Partial<Limit>) {
@@ -231,7 +233,9 @@
     const used = current(formats, limit.format);
     const tooSmall = limit.mode === "shrink" && !!advice && mbToBytes(limit.targetMb) < advice.sliderMinBytes;
     const roomy = !!tight && mbToBytes(limit.targetMb) >= tight.sliderMaxBytes;
-    return { formats, used, tooSmall, roomy, blocky: limit.mode === "shrink" && !tooSmall && used.verdict === "blocky" };
+    const varies =
+      limit.mode === "shrink" && !limit.format && !tooSmall && !sameFormat(automatic(advice, source), automatic(shortAdvice, source));
+    return { formats, used, tooSmall, roomy, varies, blocky: limit.mode === "shrink" && !tooSmall && used.verdict === "blocky" };
   });
 
   function describe(key: string, seconds: number, extra: number, startsEarly: string): Pick<Item, "size" | "notes" | "copy"> {
@@ -490,23 +494,24 @@
     else say(`Clip ${edge === "in" ? "starts" : "ends"} at ${at}.`);
   }
 
-  // size advice for the longest clip and the selected one, or for all of them joined (rAF-coalesced during drags)
+  // size advice for the longest, selected and shortest clip, or for all of them joined (rAF-coalesced during drags)
   $effect(() => {
     const len = joined ? totalSeconds : longest(sections);
     const hasAudio = selectedTracks.length > 0;
     const bytes = mbToBytes(limit.targetMb);
     const ticket = ++adviceTicket;
     if (!info || len <= 0) {
-      advice = clipAdvice = null;
+      advice = clipAdvice = shortAdvice = null;
       return;
     }
     const own = active && !joined ? active.end - active.start : len;
+    const least = joined ? len : Math.min(...sections.map((s) => s.end - s.start));
     const raf = requestAnimationFrame(async () => {
       if (ticket !== adviceTicket) return;
       const ask = (seconds: number) => sizeAdvice(seconds, bytes, hasAudio).catch(() => null);
       const first = ask(len);
-      const answers = await Promise.all([first, own === len ? first : ask(own)]);
-      if (ticket === adviceTicket) [advice, clipAdvice] = answers;
+      const answers = await Promise.all([first, own === len ? first : ask(own), least === len ? first : ask(least)]);
+      if (ticket === adviceTicket) [advice, clipAdvice, shortAdvice] = answers;
     });
     return () => cancelAnimationFrame(raf);
   });
@@ -542,7 +547,7 @@
       view = v;
       const needsProactiveProxy = PROXY_CONTAINERS.has(v.info.containerExt.toLowerCase());
       src = needsProactiveProxy ? "" : fileUrl(v.info.path);
-      advice = clipAdvice = null;
+      advice = clipAdvice = shortAdvice = null;
       history = kept?.history ?? { undo: [], redo: [] };
       looping = false;
       sections = kept?.sections ?? [];
@@ -1096,6 +1101,7 @@
           formats={picture.formats}
           used={picture.used}
           roomy={picture.roomy}
+          varies={picture.varies}
           tooSmall={picture.tooSmall}
           {source}
           hdr={info.hdr}
@@ -1105,7 +1111,6 @@
           bind:selectedTracks
           {phase}
           saving={progress && {
-            at: Math.min(progress.completed + 1, progress.count),
             count: progress.count,
             eta: progress.eta,
             preparing: progress.preparing,
@@ -1156,7 +1161,7 @@
   {#if proxyProgress !== null}
     <div class="overlay">Preparing preview… {Math.round(proxyProgress * 100)}%</div>
   {/if}
-  {#if previous && !error && !hint && phase === "idle" && screen === "editor"}
+  {#if previous && !error && !hint && !comparing && phase === "idle" && screen === "editor"}
     {@const back = previous}
     <div class="toast quiet" role="status">
       {back.count === 1 ? "1 clip" : `${back.count} clips`} in {fileName(back.path)} kept until you close shrink.

@@ -38,6 +38,10 @@ function familiar(advice: SizeAdvice, source: Format): Choice[] {
     });
 }
 
+/** The picture the engine picks by itself. */
+export const automatic = (advice: SizeAdvice | null, source: Format): Format =>
+  advice?.suggestions.find((s) => s.suggested)?.format ?? source;
+
 /** Automatic first, then the recording's own format, then lower ones from large to small. */
 export function choices(advice: SizeAdvice | null, source: Format, chosen: Format | null): Choice[] {
   const auto = advice?.suggestions.find((s) => s.suggested);
