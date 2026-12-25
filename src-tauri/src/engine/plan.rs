@@ -735,7 +735,7 @@ mod tests {
         assert!(g.contains("fps=60,zscale=1280:720:f=spline36:tin=smpte2084"), "{g}");
         assert!(g.ends_with("zscale=t=bt709:m=bt709:r=tv,format=yuv420p[vout]"), "{g}");
 
-        let same_size = jobs(&i, &req(&[(5.0, 20.0)], shrink(10), &[0]));
+        let same_size = jobs(&i, &req(&[(5.0, 20.0)], shrink(40), &[0]));
         assert!(graph(&same_size[0].args()).contains("zscale=tin=smpte2084"));
         // a lossless copy stays HDR
         let copy = jobs(&i, &req(&[(5.0, 20.0)], Mode::Original, &[0]));
